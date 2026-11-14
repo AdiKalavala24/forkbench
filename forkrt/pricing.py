@@ -16,7 +16,23 @@ from __future__ import annotations
 
 from forkrt.types import Usage
 
+DEFAULT_MODEL = "gemini-3.8-flash"
+
+
+class NoPriceTable(KeyError):
+  def __init__(self, model: str):
+    super().__init__(model)
+    self.model = model
+
+  def __str__(self) -> str:
+    return f"no price table for {self.model}"
+
+
 PRICES: dict[str, dict[str, float]] = {
+  # Introductory rates, valid through 2026-12-31. On 2027-01-01 they double to
+  # inp 1.50, cached 0.15, write 1.50, out 7.50, storage 1.00. VERIFY against
+  # Google's pricing page before trusting any figure.
+  "gemini-3.8-flash": {"inp": 0.75, "cached": 0.075, "write": 0.75, "out": 3.75, "storage": 0.50},
   "gemini-2.5-flash": {"inp": 0.30, "cached": 0.03, "write": 0.30, "out": 2.50, "storage": 1.00},
   "gemini-2.5-flash-lite": {"inp": 0.10, "cached": 0.01, "write": 0.10, "out": 0.40, "storage": 1.00},
   "gemini-2.5-pro": {"inp": 1.25, "cached": 0.125, "write": 1.25, "out": 10.00, "storage": 4.50},
@@ -25,7 +41,14 @@ PRICES: dict[str, dict[str, float]] = {
 }
 
 
+def has_price(model: str) -> bool:
+  return model in PRICES
+
+
 def cost(model: str, usage: Usage, storage_token_seconds: float = 0.0, create_tokens: int = 0) -> float:
+  """Shadow cost in USD. Raises NoPriceTable for unknown models rather than guessing."""
+  if model not in PRICES:
+    raise NoPriceTable(model)
   p = PRICES[model]
   per_token = (
     p["inp"] * usage.input_uncached

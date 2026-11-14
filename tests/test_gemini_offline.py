@@ -26,7 +26,7 @@ def test_sdk_fields_exist():
 
 
 def test_config_with_and_without_prefix():
-  be = GeminiBackend(client=object())
+  be = GeminiBackend("gemini-2.5-flash", client=object())
   msgs = [user_text("hi"), model_call("fork", {"directives": ["a"]}), user_result("fork", {"x": 1})]
   cfg = be._config(Request("sys", msgs, [FORK_TOOL]))
   assert cfg.system_instruction == "sys" and cfg.tools and cfg.thinking_config.thinking_budget == 0

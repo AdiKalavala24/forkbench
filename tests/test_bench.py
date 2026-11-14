@@ -257,3 +257,42 @@ def test_thinking_level_flag_reaches_gemini_backend(monkeypatch):
   be = run.make_backend(args, [])
   assert be.thinking_level == "MEDIUM" and be.thinking_budget is None and be._client is None
   assert run.parse_args([]).thinking_level == "LOW"
+
+
+def test_pricing_for_default_model_and_unknown_models():
+  import pytest
+  from forkrt.pricing import DEFAULT_MODEL, PRICES, NoPriceTable, cost
+  from forkrt.types import Usage
+
+  assert DEFAULT_MODEL == "gemini-3.8-flash"
+  assert PRICES[DEFAULT_MODEL] == {"inp": 0.75, "cached": 0.075, "write": 0.75, "out": 3.75, "storage": 0.50}
+  m = 1_000_000
+  assert cost(DEFAULT_MODEL, Usage(m, m, 0, m)) == pytest.approx(0.75 + 0.075 + 3.75)
+  assert cost(DEFAULT_MODEL, Usage(), storage_token_seconds=3600 * m) == pytest.approx(0.50)
+  with pytest.raises(NoPriceTable, match="no price table for gemini-9-ultra"):
+    cost("gemini-9-ultra", Usage(1, 0, 0, 0))
+
+
+def test_default_model_flags(monkeypatch):
+  from bench import run
+  from forkrt.backends.gemini import GeminiBackend
+
+  monkeypatch.setenv("GEMINI_API_KEY", "test-not-a-key")
+  assert run.parse_args(["--backend", "gemini"]).model == "gemini-3.8-flash"
+  assert run.parse_args([]).model == "mock"
+  assert GeminiBackend(client=object()).model == "gemini-3.8-flash"
+
+
+def test_unpriced_model_reports_no_price_table(tmp_path, capsys):
+  import json
+  from bench import report, run
+
+  out = tmp_path / "rows.jsonl"
+  run.main(["--repo-path", str(_fake_repo(tmp_path)), "--subdir", "src/pkg", "-n", "2", "--repeats", "1",
+            "--strategies", "naive_reread,fork_primed", "--model", "unpriced-model", "--out", str(out),
+            "--latency-scale", "0"])
+  assert "cost=n/a (no price table for unpriced-model)" in capsys.readouterr().out
+  rows = [json.loads(l) for l in out.read_text().splitlines()]
+  assert all(r["shadow_cost_usd"] is None and r["cost_note"] == "no price table for unpriced-model" for r in rows)
+  text = report.summarize(rows)
+  assert text.count("cost: no price table for unpriced-model") == 2 and "$" not in text.split("N = 2")[1]

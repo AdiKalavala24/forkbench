@@ -4,7 +4,7 @@ The parent is scripted (it has already read the repo and emitted a fork call),
 so every run measures only what the N children cost.
 
   python -m bench.run --backend mock --repo-path ../requests_repo
-  GEMINI_API_KEY=... python -m bench.run --backend gemini --model gemini-2.5-flash -n 4 --repeats 1
+  GEMINI_API_KEY=... python -m bench.run --backend gemini -n 4 --repeats 1
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from bench.spawners import READ_REPO, BriefSpawner, RereadSpawner
 from forkrt.backends.base import Backend
 from forkrt.backends.mock import MockBackend
 from forkrt.errors import fatal_reason
+from forkrt.pricing import DEFAULT_MODEL, NoPriceTable
 from forkrt.runtime import FORK_TOOL, ForkSpawner, Node, Runtime
 from forkrt.types import Part, Request, model_call, render, user_result, user_text
 
@@ -98,7 +99,7 @@ def mock_responder(questions: list[dict]):
 
 def make_backend(args, questions: list[dict]) -> Backend:
   if args.backend == "mock":
-    return MockBackend(mock_responder(questions), explicit=True, latency_scale=args.latency_scale)
+    return MockBackend(mock_responder(questions), explicit=True, latency_scale=args.latency_scale, model=args.model)
   from forkrt.backends.gemini import GeminiBackend
   return GeminiBackend(model=args.model, thinking_level=args.thinking_level)
 
@@ -129,6 +130,11 @@ async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, item
   correct = sum(norm(a) == norm(q["answer"]) for a, q in zip(answers, questions))
   t = rt.totals()
   u = t["usage"]
+  try:
+    shadow_cost, cost_note = rt.total_cost(), None
+  except NoPriceTable as e:
+    # Never fall back to some other model's prices.
+    shadow_cost, cost_note = None, str(e)
   if args.trace:
     Path(args.trace).parent.mkdir(parents=True, exist_ok=True)
     rt.dump_trace(args.trace)
@@ -145,7 +151,8 @@ async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, item
     "output": u.output,
     "cached_frac": round(u.input_cached / max(1, u.input_cached + u.input_uncached), 4),
     "cache_create_tokens": t["cache_create_tokens"],
-    "shadow_cost_usd": rt.total_cost(),
+    "shadow_cost_usd": shadow_cost,
+    "cost_note": cost_note,
     "p50_call_latency_s": round(statistics.median(t["latencies"]), 4) if t["latencies"] else None,
     "retries": t["retries"],
     "backoff_s": round(t["backoff_s"], 3),
@@ -183,7 +190,9 @@ async def main_async(args) -> None:
       if "error" in row:
         status = f"ERROR {row['error'][:200]}"
       else:
-        status = f"cost=${row['shadow_cost_usd']:.5f} cached={row['cached_frac']:.0%} acc={row['accuracy']}"
+        c = row["shadow_cost_usd"]
+        price = f"cost=${c:.5f}" if c is not None else f"cost=n/a ({row['cost_note']})"
+        status = f"{price} cached={row['cached_frac']:.0%} acc={row['accuracy']}"
       print(f"[{i + 1}/{len(jobs)}] {s} n={n} r={r}: {status}", flush=True)
       if fatal:
         # Every later run would fail the same way; stop instead of burning quota.
@@ -193,7 +202,7 @@ async def main_async(args) -> None:
 def parse_args(argv=None):
   p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   p.add_argument("--backend", choices=["mock", "gemini"], default="mock")
-  p.add_argument("--model", default=None, help="default: mock, or gemini-2.5-flash for --backend gemini")
+  p.add_argument("--model", default=None, help=f"default: mock, or {DEFAULT_MODEL} for --backend gemini")
   p.add_argument("--repo-path", default="../requests_repo")
   p.add_argument("--subdir", default="src/requests")
   p.add_argument("-n", default="1,4,8,16", help="comma-separated child counts")
@@ -209,7 +218,7 @@ def parse_args(argv=None):
   p.add_argument("--trace", default=None, help="append per-call JSONL traces to this path")
   args = p.parse_args(argv)
   if args.model is None:
-    args.model = "gemini-2.5-flash" if args.backend == "gemini" else "mock"
+    args.model = DEFAULT_MODEL if args.backend == "gemini" else "mock"
   if args.backend == "gemini" and not os.environ.get("GEMINI_API_KEY"):
     p.error("--backend gemini needs GEMINI_API_KEY in the environment")
   return args

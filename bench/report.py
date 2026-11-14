@@ -11,6 +11,7 @@ import sys
 from collections import Counter, defaultdict
 
 from bench.run import STRATEGIES
+from forkrt.pricing import has_price
 
 BASELINE = "naive_reread"
 
@@ -61,9 +62,14 @@ def summarize(rows: list[dict]) -> str:
     for s in strategies:
       g = groups[(n, s)]
       c = _median(g, "shadow_cost_usd")
-      rel = f"{c / base:.2f}x {BASELINE}" if base and c is not None else f"no {BASELINE} baseline"
+      unpriced = sorted({r.get("model") for r in g if not has_price(r.get("model") or "")})
+      if unpriced:
+        price = f"cost: no price table for {', '.join(map(str, unpriced))}"
+      else:
+        rel = f"{c / base:.2f}x {BASELINE}" if base and c is not None else f"no {BASELINE} baseline"
+        price = f"cost {_fmt(c, '.5f', pre='$')} ({rel})"
       lines.append(
-        f"  {s}: cost {_fmt(c, '.5f', pre='$')} ({rel}), cached {_fmt(_median(g, 'cached_frac'), '.0%')}, "
+        f"  {s}: {price}, cached {_fmt(_median(g, 'cached_frac'), '.0%')}, "
         f"accuracy {_fmt(_median(g, 'accuracy'), '.0%')}, wall {_fmt(_median(g, 'wall_s'), '.2f', post='s')}, "
         f"p50 call {_fmt(_median(g, 'p50_call_latency_s'), '.2f', post='s')}, runs {len(g)}"
       )

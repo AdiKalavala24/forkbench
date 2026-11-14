@@ -38,6 +38,7 @@ from google.genai import types as gt
 
 from forkrt.backends.base import Backend
 from forkrt.errors import is_daily_quota
+from forkrt.pricing import DEFAULT_MODEL
 from forkrt.types import Msg, Part, PrefixHandle, Request, Response, Tool, Usage
 
 RETRY_CODES = {429, 500, 503}
@@ -54,7 +55,7 @@ class GeminiBackend(Backend):
 
   def __init__(
     self,
-    model: str = "gemini-2.5-flash",
+    model: str = DEFAULT_MODEL,
     api_key: str | None = None,
     thinking_budget: Any = _DEFAULT,
     thinking_level: str = "LOW",

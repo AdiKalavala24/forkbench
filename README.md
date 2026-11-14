@@ -21,7 +21,7 @@ python -m bench.report results/mock.jsonl
 
 # Live sweep on Gemini (needs a key; start small, it costs money on the paid tier)
 export GEMINI_API_KEY=...
-python -m bench.run --backend gemini --model gemini-2.5-flash -n 4 --repeats 1 \
+python -m bench.run --backend gemini --model gemini-3.8-flash -n 4 --repeats 1 \
   --concurrency 4 --out results/gemini.jsonl --trace results/gemini_trace.jsonl
 python -m bench.report results/gemini.jsonl
 ```
@@ -52,7 +52,7 @@ child i        = shared prefix
 from forkrt.backends.gemini import GeminiBackend
 from forkrt.runtime import Runtime
 
-rt = Runtime(GeminiBackend("gemini-2.5-flash"), system="...", tools=[...], handlers={...},
+rt = Runtime(GeminiBackend("gemini-3.8-flash"), system="...", tools=[...], handlers={...},
              max_depth=1, priming=True, explicit=False)
 answer = await rt.run("...")      # the model decides when to call fork
 print(rt.totals(), rt.total_cost())
@@ -106,7 +106,7 @@ These are also in the header of `forkrt/backends/gemini.py`.
 - **Free tier:** whether explicit caching works there is unconfirmed. The runtime falls back to implicit caching and records the reason.
 - Adapter defaults: automatic function calling disabled. **Gemini 3** (`gemini-3*`): `thinking_config.thinking_level` (default `LOW`, `--thinking-level` on `bench.run`), never `thinking_budget` (sending both is a 400), and temperature left at the provider default, as Google recommends. Synthetic fork-call parts carry a dummy thought signature because Gemini 3 rejects function calls without one. **Older models**: temperature 0 and `thinking_budget=0` (works on 2.5 Flash and Flash-Lite. 2.5 Pro cannot disable thinking, so it gets the provider default). Thought parts are skipped in the output, but the native `Content` is kept in `Msg.raw` so thought signatures round-trip. 429/500/503 are retried with exponential backoff plus jitter, and latency is measured for the successful attempt only.
 
-**Pricing** (`forkrt/pricing.py`): list prices for the paid tier at ≤200k-token prompts. **Verify them against the current Gemini pricing page before trusting any dollar figure.** On the free tier every figure is a *shadow cost*: what the traffic would cost if billed. Conservative assumption (flagged): creating an explicit cache is billed at the normal input price. Storage is accounted for the time actually held. If the provider bills the full TTL even when a cache is deleted early, this underestimates storage, so keep `--ttl` short.
+**Pricing** (`forkrt/pricing.py`): list prices for the paid tier at ≤200k-token prompts. **Verify them against the current Gemini pricing page before trusting any dollar figure.** The default model, `gemini-3.8-flash`, is priced at its introductory rates, valid through 2026-12-31 (per 1M tokens: input $0.75, cached $0.075, output $3.75, storage $0.50/hour). They double on 2027-01-01. A model with no entry in the table gets `shadow_cost_usd: null`, and the report prints "no price table for <model>". It never borrows another model's prices. On the free tier every figure is a *shadow cost*: what the traffic would cost if billed. Conservative assumption (flagged): creating an explicit cache is billed at the normal input price. Storage is accounted for the time actually held. If the provider bills the full TTL even when a cache is deleted early, this underestimates storage, so keep `--ttl` short.
 
 ## What is verified and what is not
 
