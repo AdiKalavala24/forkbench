@@ -49,3 +49,112 @@ def test_unknown_tool_and_handler_error_become_results():
 
   answer = asyncio.run(main())
   assert "unknown tool nope" in answer and "KeyError" in answer
+
+
+# ---- forking ----
+
+from forkrt.runtime import ForkSpawner, Node
+from forkrt.types import model_call, render, user_text
+
+CONTEXT = "shared context " * 1000  # ~3750 tokens
+
+
+def fork_responder(req):
+  """Root forks on its first turn; children answer from their directive."""
+  last = req.msgs[-1].parts[-1]
+  if req.tag == "root":
+    if last.kind == "text":
+      return [Part("call", name="fork", args={"directives": ["a", "b", "c"]})]
+    return [Part("text", text=",".join(last.result["answers"]))]
+  if last.kind == "result" and last.name == "fork":
+    if "error" in last.result:
+      return [Part("text", text="survived")]
+    d = last.result["directive"]
+    if d == "deep":
+      return [Part("call", name="fork", args={"directives": ["x", "y"]})]
+    return [Part("text", text=f"done:{d}")]
+  return [Part("text", text="?")]
+
+
+def scripted_root(n):
+  return Node(id="root", depth=0, history=[
+    user_text("Task:\n" + CONTEXT),
+    model_call("fork", {"directives": [f"d{i}" for i in range(n)]}),
+  ])
+
+
+def run_scripted(n, **kw):
+  async def main():
+    be = MockBackend(fork_responder, latency_scale=0, **kw.pop("backend_kw", {}))
+    rt = Runtime(be, "sys", **kw)
+    root = scripted_root(n)
+    out = await rt.dispatch_fork(root, root.history[-1].parts[0].args)
+    return rt, be, out
+  return asyncio.run(main())
+
+
+def test_model_initiated_fork_answers_in_order():
+  async def main():
+    rt = Runtime(MockBackend(fork_responder, latency_scale=0), "sys")
+    return await rt.run("Task:\n" + CONTEXT)
+  assert asyncio.run(main()) == "done:a,done:b,done:c"
+
+
+def test_primed_fork_beats_unprimed():
+  n = 6
+  rt_u, _, out_u = run_scripted(n, priming=False)
+  rt_p, _, out_p = run_scripted(n, priming=True)
+  assert out_u == out_p == {"answers": [f"done:d{i}" for i in range(n)]}
+  cached_u = [r.usage.input_cached for r in rt_u.records]
+  cached_p = [r.usage.input_cached for r in rt_p.records]
+  assert sum(cached_u) == 0
+  assert sum(1 for c in cached_p if c > 0) == n - 1
+  assert rt_p.total_cost() < rt_u.total_cost()
+
+
+def test_shared_prefix_identical_and_siblings_isolated():
+  n = 4
+  _, be, _ = run_scripted(n)
+  root = scripted_root(n)
+  shared = [render(p) for m in root.history[:-1] for p in m.parts]
+  for req in be.requests:
+    rendered = [render(p) for m in req.msgs for p in m.parts]
+    assert rendered[:len(shared)] == shared
+    own = req.msgs[-1].parts[0].result["directive"]
+    tail = "".join(rendered[len(shared):])
+    assert own in tail
+    assert not any(f'"d{i}"' in tail for i in range(n) if f"d{i}" != own)
+  assert len({(r.system, json.dumps([t.name for t in r.tools])) for r in be.requests}) == 1
+
+
+def test_child_fork_at_depth_cap_gets_error_and_survives():
+  def responder(req):
+    last = req.msgs[-1].parts[-1]
+    if req.tag == "root" and last.kind == "text":
+      return [Part("call", name="fork", args={"directives": ["deep", "a"]})]
+    return fork_responder(req)
+
+  async def main():
+    rt = Runtime(MockBackend(responder, latency_scale=0), "sys", max_depth=1)
+    return rt, await rt.run("Task:\n" + CONTEXT)
+
+  rt, answer = asyncio.run(main())
+  assert answer == "survived,done:a"
+  assert all(r.depth <= 1 for r in rt.records)
+  assert "fork" in [t.name for t in rt.declared_tools]
+
+
+def test_no_deadlock_when_priming_child_raises():
+  def responder(req):
+    if req.tag == "root.0":
+      raise RuntimeError("boom")
+    return fork_responder(req)
+
+  async def main():
+    rt = Runtime(MockBackend(responder, latency_scale=0), "sys", priming=True)
+    root = scripted_root(4)
+    return await asyncio.wait_for(rt.dispatch_fork(root, root.history[-1].parts[0].args), timeout=5)
+
+  out = asyncio.run(main())
+  assert "child error" in out["answers"][0] and "boom" in out["answers"][0]
+  assert out["answers"][1:] == ["done:d1", "done:d2", "done:d3"]
