@@ -166,7 +166,7 @@ def test_failed_runs_print_error_not_zero_cost(tmp_path, monkeypatch, capsys):
   printed = capsys.readouterr().out
   assert code is None and len(rows) == 10
   assert "cost=" not in printed and printed.count("ERROR RuntimeError: x") == 10
-  assert all(len(line.split("ERROR ", 1)[1]) == 200 for line in printed.splitlines())
+  assert all(len(line.split("ERROR ", 1)[1]) == 200 for line in printed.splitlines() if line.startswith("["))
 
 
 def test_sweep_aborts_on_fatal_errors(tmp_path, monkeypatch, capsys):
@@ -325,3 +325,102 @@ def test_min_cache_table_and_prefix_warning(tmp_path, capsys):
   assert f"~{tiny_tokens} tokens" in err and "below the 1024-token implicit-cache minimum for gemini-2.5-flash" in err
   assert "WARNING" not in sweep(big, "gemini-2.5-flash")
   assert "no implicit-cache minimum known for unknown-model" in sweep(big, "unknown-model")
+
+
+# ---- budget guards and throttles ----
+
+def test_rate_limiter_paces_requests_and_tokens():
+  import asyncio
+  from forkrt.backends.limits import RateLimiter
+
+  def run(limiter, sizes):
+    async def main():
+      return [await limiter.acquire(s) for s in sizes]
+    return asyncio.run(main())
+
+  def fake():
+    now = [0.0]
+
+    async def sleep(d):
+      now[0] += d
+    return now, (lambda: now[0]), sleep
+
+  now, clock, sleep = fake()
+  assert run(RateLimiter(rpm=2, clock=clock, sleep=sleep), [1, 1, 1]) == [0, 0, 60]
+  now, clock, sleep = fake()
+  waits = run(RateLimiter(tpm=100, clock=clock, sleep=sleep), [60, 30, 60, 500])
+  assert waits == [0, 0, 60, 60]  # 500 > tpm passes once the window is empty
+
+
+def test_call_budget_is_a_hard_cap():
+  import asyncio
+
+  import pytest
+  from forkrt.backends.limits import CallBudget, LimitedBackend
+  from forkrt.backends.mock import MockBackend
+  from forkrt.errors import BudgetExceeded, fatal_reason
+  from forkrt.types import Request, user_text
+
+  be = LimitedBackend(MockBackend(latency_scale=0, model="m"), CallBudget(2))
+  assert be.model == "m"
+
+  async def main():
+    for _ in range(3):
+      await be.generate(Request("s", [user_text("hi")], []))
+
+  with pytest.raises(BudgetExceeded, match="--max-calls 2 reached after 2") as exc:
+    asyncio.run(main())
+  assert "call budget exhausted" in fatal_reason(exc.value)
+
+
+def _sweep_args(tmp_path, *extra):
+  return ["--repo-path", str(_fake_repo(tmp_path)), "--subdir", "src/pkg", "-n", "1,2", "--repeats", "2",
+          "--out", str(tmp_path / "rows.jsonl"), "--latency-scale", "0", *extra]
+
+
+def test_plan_is_printed_and_max_calls_aborts_before_starting(tmp_path, capsys):
+  import pytest
+  from bench import run
+
+  with pytest.raises(SystemExit) as exc:
+    run.main(_sweep_args(tmp_path, "--max-calls", "29"))
+  out, err = capsys.readouterr()
+  assert exc.value.code == 2
+  assert "PLAN: 20 runs on mock = 5 strategies x n in [1, 2] x 2 repeats" in out
+  assert "model calls: 30 (one per child; up to 120" in out and "estimated input tokens:" in out
+  assert "needs 30 model calls, more than --max-calls 29. Nothing was run" in err
+  assert not (tmp_path / "rows.jsonl").exists() or (tmp_path / "rows.jsonl").read_text() == ""
+
+  run.main(_sweep_args(tmp_path / "ok", "--max-calls", "30", "--rpm", "10000", "--tpm", "100000000"))
+  rows = (tmp_path / "ok" / "rows.jsonl").read_text().splitlines()
+  assert len(rows) == 20 and all('"error"' not in r and '"throttle_wait_s"' in r for r in rows)
+
+
+def test_plan_token_estimate_scales_with_strategy(tmp_path):
+  from bench import run
+  from bench.repo import build_brief, load_repo
+
+  text, items = load_repo(str(_fake_repo(tmp_path)), "src/pkg")
+  brief = build_brief(items)
+  plan = lambda s, n: run.plan_sweep([s], [n], 1, text, items, brief, 0)
+  prefix = run.shared_prefix_tokens(text)
+  assert plan("naive_reread", 2)["input_tokens"] > 2 * prefix
+  assert plan("fork_explicit", 2)["input_tokens"] > plan("fork_primed", 2)["input_tokens"] >= 2 * prefix
+  assert plan("naive_brief", 2)["input_tokens"] < prefix
+  assert plan("fork_primed", 2)["calls"] == 2 and plan("fork_primed", 2)["max_calls"] == 8
+
+
+def test_runtime_budget_stops_sweep_when_plan_underestimates(tmp_path, monkeypatch, capsys):
+  import json
+
+  from bench import run
+
+  monkeypatch.setattr(run, "plan_sweep", lambda *a: {"runs": 1, "calls": 0, "max_calls": 0, "input_tokens": 0})
+  code = None
+  try:
+    run.main(_sweep_args(tmp_path, "--max-calls", "1", "--strategies", "fork_primed", "-n", "2", "--repeats", "1"))
+  except SystemExit as e:
+    code = e.code
+  assert code == 2 and "call budget exhausted" in capsys.readouterr().err
+  rows = [json.loads(l) for l in (tmp_path / "rows.jsonl").read_text().splitlines()]
+  assert len(rows) == 1 and "BudgetExceeded" in rows[0]["error"]

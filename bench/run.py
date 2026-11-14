@@ -23,6 +23,7 @@ from pathlib import Path
 from bench.repo import build_brief, load_repo, make_questions, norm
 from bench.spawners import READ_REPO, BriefSpawner, RereadSpawner
 from forkrt.backends.base import Backend
+from forkrt.backends.limits import CallBudget, LimitedBackend, RateLimiter
 from forkrt.backends.mock import MockBackend, estimate_tokens
 from forkrt.errors import fatal_reason
 from forkrt.pricing import DEFAULT_MODEL, NoPriceTable, min_cache_tokens
@@ -43,6 +44,7 @@ SYSTEM = (
 )
 TASK = "Answer a batch of questions about this repository. Read the repository first, then split the questions across forked children."
 QID = re.compile(r"\[q\d{2}\]")
+MAX_TURNS = 4
 
 
 def make_system() -> str:
@@ -74,6 +76,39 @@ def cache_warning(model: str, prefix_tokens: int) -> str | None:
     return (f"WARNING: the shared prefix is ~{prefix_tokens} tokens (len/4 estimate), below the {minimum}-token "
             f"implicit-cache minimum for {model}. Fork strategies will likely get no cache hits.")
   return None
+
+
+def make_spawner(cfg: dict, repo_text: str, brief: str):
+  return {"fork": ForkSpawner, "reread": lambda: RereadSpawner(repo_text), "brief": lambda: BriefSpawner(brief)}[cfg["spawner"]]()
+
+
+def plan_sweep(strategies: list[str], ns: list[int], repeats: int, repo_text: str, items, brief: str, seed: int) -> dict:
+  """Planned model calls and estimated input tokens (len/4, before caching discounts)."""
+  tools = [READ_REPO, FORK_TOOL]
+  system = make_system()
+  calls = tokens = 0
+  for s in strategies:
+    cfg = STRATEGIES[s]
+    for n in ns:
+      directives = [q["text"] for q in make_questions(items, n, seed)]
+      root = Node(id="root", depth=0, history=scripted_history(repo_text, directives))
+      specs = make_spawner(cfg, repo_text, brief).children(root, directives)
+      per_run = sum(estimate_tokens(system, tools, spec.history) for spec in specs)
+      if cfg["explicit"]:
+        # Creating the explicit cache processes the shared prefix once more.
+        per_run += estimate_tokens(system, tools, specs[0].shared_msgs)
+      calls += len(specs) * repeats
+      tokens += per_run * repeats
+  return {"runs": len(strategies) * len(ns) * repeats, "calls": calls, "max_calls": calls * MAX_TURNS, "input_tokens": tokens}
+
+
+def format_plan(plan: dict, strategies: list[str], ns: list[int], repeats: int, model: str) -> str:
+  return "\n".join([
+    f"PLAN: {plan['runs']} runs on {model} = {len(strategies)} strategies x n in {ns} x {repeats} repeats",
+    f"  strategies: {', '.join(strategies)}",
+    f"  model calls: {plan['calls']} (one per child; up to {plan['max_calls']} if every child uses all {MAX_TURNS} turns)",
+    f"  estimated input tokens: {plan['input_tokens']:,} (len/4 estimate, before caching discounts)",
+  ])
 
 
 class SweepAborted(RuntimeError):
@@ -139,11 +174,14 @@ async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, item
   cfg = STRATEGIES[strategy]
   questions = make_questions(items, n, args.seed)
   backend = make_backend(args, questions)
+  guards = getattr(args, "guards", None)
+  if guards is not None:
+    backend = LimitedBackend(backend, *guards)
   system = make_system()
-  spawner = {"fork": ForkSpawner, "reread": lambda: RereadSpawner(repo_text), "brief": lambda: BriefSpawner(brief)}[cfg["spawner"]]()
+  spawner = make_spawner(cfg, repo_text, brief)
   rt = Runtime(
     backend, system, tools=[READ_REPO], handlers={READ_REPO.name: lambda a: {"repo": repo_text}},
-    concurrency=args.concurrency, max_turns=4, max_tokens=256, spawner=spawner,
+    concurrency=args.concurrency, max_turns=MAX_TURNS, max_tokens=256, spawner=spawner,
     priming=cfg["priming"], explicit=cfg["explicit"], ttl_s=args.ttl,
   )
   directives = [q["text"] for q in questions]
@@ -180,6 +218,7 @@ async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, item
     "cost_note": cost_note,
     "p50_call_latency_s": round(statistics.median(t["latencies"]), 4) if t["latencies"] else None,
     "retries": t["retries"],
+    "throttle_wait_s": round(backend.throttle_wait_s, 3) if isinstance(backend, LimitedBackend) else 0.0,
     "backoff_s": round(t["backoff_s"], 3),
     "explicit_fallbacks": t["explicit_fallbacks"],
     "explicit_error": t["explicit_errors"][0] if t["explicit_errors"] else None,
@@ -197,6 +236,13 @@ async def main_async(args) -> None:
   if unknown:
     sys.exit(f"unknown strategies: {unknown}")
   ns = [int(x) for x in args.n.split(",")]
+  plan = plan_sweep(strategies, ns, args.repeats, repo_text, items, brief, args.seed)
+  print(format_plan(plan, strategies, ns, args.repeats, args.model), flush=True)
+  if args.max_calls is not None and plan["calls"] > args.max_calls:
+    raise SweepAborted(f"the plan needs {plan['calls']} model calls, more than --max-calls {args.max_calls}. Nothing was run")
+  # Shared by every run: the budget also stops runs whose children take extra turns.
+  limiter = RateLimiter(args.rpm, args.tpm) if args.rpm or args.tpm else None
+  args.guards = (CallBudget(args.max_calls), limiter) if args.max_calls is not None or limiter else None
   warning = cache_warning(args.model, shared_prefix_tokens(repo_text))
   if warning:
     print(warning, file=sys.stderr, flush=True)
@@ -243,6 +289,10 @@ def parse_args(argv=None):
   p.add_argument("--thinking-level", default="LOW", choices=["MINIMAL", "LOW", "MEDIUM", "HIGH"],
                  type=str.upper, help="gemini-3 models only (default LOW); older models use thinking_budget=0")
   p.add_argument("--latency-scale", type=float, default=1.0, help="mock backend only")
+  p.add_argument("--max-calls", type=int, default=None,
+                 help="abort before starting if the plan exceeds this many model calls; also a hard cap while running")
+  p.add_argument("--rpm", type=int, default=None, help="client-side limit on model requests per minute")
+  p.add_argument("--tpm", type=int, default=None, help="client-side limit on estimated input tokens per minute")
   p.add_argument("--trace", default=None, help="append per-call JSONL traces to this path")
   args = p.parse_args(argv)
   if args.model is None:

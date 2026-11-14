@@ -22,11 +22,13 @@ python -m bench.report results/mock.jsonl
 # Live sweep on Gemini (needs a key; start small, it costs money on the paid tier)
 export GEMINI_API_KEY=...
 python -m bench.run --backend gemini --model gemini-3.8-flash -n 4 --repeats 1 \
-  --concurrency 4 --out results/gemini.jsonl --trace results/gemini_trace.jsonl
+  --concurrency 4 --max-calls 40 --rpm 10 --out results/gemini.jsonl --trace results/gemini_trace.jsonl
 python -m bench.report results/gemini.jsonl
 ```
 
-`bench.run` flags: `--backend mock|gemini`, `--model`, `--repo-path`, `--subdir` (default `src/requests`), `-n` (default `1,4,8,16`), `--repeats` (3), `--concurrency` (8), `--out`, `--strategies` (comma-separated), `--seed`, `--ttl` (explicit-cache TTL, seconds), `--latency-scale` (mock only), `--trace` (per-call JSONL).
+`bench.run` flags: `--backend mock|gemini`, `--model`, `--repo-path`, `--subdir` (default `src/requests`), `-n` (default `1,4,8,16`), `--repeats` (3), `--concurrency` (8), `--out`, `--strategies` (comma-separated), `--seed`, `--ttl` (explicit-cache TTL, seconds), `--thinking-level` (Gemini 3, default `LOW`), `--latency-scale` (mock only), `--trace` (per-call JSONL).
+
+**Budget guards.** Every sweep first prints its plan: runs, strategies, repeats, planned model calls (one per child, and the worst case if every child uses all its turns) and estimated input tokens (len/4, before caching discounts). `--max-calls N` aborts before anything runs if the plan exceeds N calls. It also stays in force as a hard cap during the sweep, so children that take extra turns cannot exceed it. `--rpm` / `--tpm` pace requests and estimated input tokens client-side, over a sliding 60 s window shared by all runs. Use them on the free tier instead of running into 429s; time spent waiting is recorded as `throttle_wait_s`, and it is included in `wall_s`. The sweep aborts (exit 2) on the first invalid-key, 401, 403, 404 or per-day-quota error. Other errors become per-run error rows.
 
 Each run appends one JSON row to `--out` and flushes it. If a run fails, it writes an error row and the sweep continues.
 
