@@ -52,3 +52,39 @@ def test_naive_spawners_share_no_prefix():
     assert firsts[0] != firsts[1] and "[q00]" in firsts[0]
   reread = RereadSpawner("REPO").children(parent, ["[q00] one"])[0]
   assert reread.history[-1].parts[0].result == {"repo": "REPO"}
+
+
+def _fake_repo(tmp_path):
+  pkg = tmp_path / "src" / "pkg"
+  pkg.mkdir(parents=True)
+  for i in range(4):
+    body = "".join(f"def fn_{i}_{j}(a, b=7, *, c='x'):\n  return a\n\n" for j in range(6))
+    (pkg / f"mod{i}.py").write_text(body + "# padding\n" * 400)
+  return tmp_path
+
+
+def test_runner_writes_rows_and_catches_errors(tmp_path, monkeypatch):
+  import json
+  from bench import run
+
+  repo = _fake_repo(tmp_path)
+  out = tmp_path / "rows.jsonl"
+  real = run.run_one
+
+  async def flaky(args, strategy, *rest):
+    if strategy == "naive_brief":
+      raise RuntimeError("boom")
+    return await real(args, strategy, *rest)
+
+  monkeypatch.setattr(run, "run_one", flaky)
+  run.main(["--repo-path", str(repo), "--subdir", "src/pkg", "-n", "1,3", "--repeats", "1",
+            "--out", str(out), "--latency-scale", "0"])
+  rows = [json.loads(l) for l in out.read_text().splitlines()]
+  assert len(rows) == 10
+  errors = [r for r in rows if "error" in r]
+  assert len(errors) == 2 and all(r["strategy"] == "naive_brief" and "boom" in r["error"] for r in errors)
+  ok = {(r["strategy"], r["n"]): r for r in rows if "error" not in r}
+  assert all(r["accuracy"] == 1.0 for r in ok.values())
+  assert ok[("fork_explicit", 3)]["explicit_fallbacks"] == 0 and ok[("fork_explicit", 3)]["cache_create_tokens"] > 0
+  assert ok[("fork_primed", 3)]["input_cached"] > 0 and ok[("fork_unprimed", 3)]["input_cached"] == 0
+  assert ok[("naive_reread", 3)]["input_cached"] == 0
