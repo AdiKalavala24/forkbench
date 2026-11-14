@@ -296,3 +296,32 @@ def test_unpriced_model_reports_no_price_table(tmp_path, capsys):
   assert all(r["shadow_cost_usd"] is None and r["cost_note"] == "no price table for unpriced-model" for r in rows)
   text = report.summarize(rows)
   assert text.count("cost: no price table for unpriced-model") == 2 and "$" not in text.split("N = 2")[1]
+
+
+def test_min_cache_table_and_prefix_warning(tmp_path, capsys):
+  from bench import run
+  from bench.repo import load_repo
+  from forkrt.pricing import min_cache_tokens
+
+  assert [min_cache_tokens(m) for m in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro", "nope"]] == [4096, 1024, 4096, None]
+  assert run.cache_warning("gemini-3.8-flash", 5000) is None
+  assert "below the 4096-token" in run.cache_warning("gemini-3.8-flash", 3000)
+  assert "no implicit-cache minimum known for nope" in run.cache_warning("nope", 3000)
+
+  big = _fake_repo(tmp_path / "big")
+  tiny = tmp_path / "tiny"
+  (tiny / "src" / "pkg").mkdir(parents=True)
+  (tiny / "src" / "pkg" / "m.py").write_text("".join(f"def f{i}(a, b=1):\n  pass\n" for i in range(6)))
+  big_tokens = run.shared_prefix_tokens(load_repo(str(big), "src/pkg")[0])
+  tiny_tokens = run.shared_prefix_tokens(load_repo(str(tiny), "src/pkg")[0])
+  assert tiny_tokens < 1024 < big_tokens
+
+  def sweep(repo, model):
+    run.main(["--repo-path", str(repo), "--subdir", "src/pkg", "-n", "1", "--repeats", "1", "--strategies",
+              "fork_primed", "--out", str(tmp_path / "rows.jsonl"), "--latency-scale", "0", "--model", model])
+    return capsys.readouterr().err
+
+  err = sweep(tiny, "gemini-2.5-flash")
+  assert f"~{tiny_tokens} tokens" in err and "below the 1024-token implicit-cache minimum for gemini-2.5-flash" in err
+  assert "WARNING" not in sweep(big, "gemini-2.5-flash")
+  assert "no implicit-cache minimum known for unknown-model" in sweep(big, "unknown-model")

@@ -41,6 +41,23 @@ PRICES: dict[str, dict[str, float]] = {
 }
 
 
+# Smallest prompt prefix (tokens) a provider will serve from its implicit
+# cache. A shared prefix below this never gets cache hits. Verify against the
+# provider's caching docs.
+MIN_IMPLICIT_CACHE_TOKENS: dict[str, int] = {
+  "gemini-3.8-flash": 4096,
+  "gemini-2.5-flash": 1024,
+  "gemini-2.5-pro": 4096,
+  # Matches MockBackend's default min_cache_tokens.
+  "mock": 1024,
+}
+
+
+def min_cache_tokens(model: str) -> int | None:
+  """Minimum implicit-cache prefix for model, or None if unknown."""
+  return MIN_IMPLICIT_CACHE_TOKENS.get(model)
+
+
 def has_price(model: str) -> bool:
   return model in PRICES
 

@@ -101,6 +101,7 @@ These are also in the header of `forkrt/backends/gemini.py`.
 
 - **No breakpoints.** Anthropic caches up to an explicit `cache_control` marker. Gemini's implicit cache matches previously seen prefixes on its own.
 - **Implicit caching is best-effort.** Always read `usage_metadata.cached_content_token_count`. Never assume a hit.
+- **Minimum cacheable prefix.** `MIN_IMPLICIT_CACHE_TOKENS` in `forkrt/pricing.py` lists them: gemini-3.8-flash 4096, gemini-2.5-flash 1024, gemini-2.5-pro 4096. Before a sweep, `bench.run` estimates the shared prefix (len/4) and warns if it is below the model's minimum, or if the model has no entry.
 - **Usage accounting differs.** Gemini's `prompt_token_count` *includes* cached tokens (uncached = prompt − cached), and output = candidates + thoughts tokens. Anthropic's `input_tokens` *excludes* cached reads and reports cache writes separately, with a write premium.
 - **Explicit caches** have a TTL and an hourly storage charge. The system instruction and tools must live *inside* the cache. A request that uses `cached_content` sends only the messages after the cached ones and omits `system_instruction` and `tools`.
 - **Free tier:** whether explicit caching works there is unconfirmed. The runtime falls back to implicit caching and records the reason.

@@ -23,9 +23,9 @@ from pathlib import Path
 from bench.repo import build_brief, load_repo, make_questions, norm
 from bench.spawners import READ_REPO, BriefSpawner, RereadSpawner
 from forkrt.backends.base import Backend
-from forkrt.backends.mock import MockBackend
+from forkrt.backends.mock import MockBackend, estimate_tokens
 from forkrt.errors import fatal_reason
-from forkrt.pricing import DEFAULT_MODEL, NoPriceTable
+from forkrt.pricing import DEFAULT_MODEL, NoPriceTable, min_cache_tokens
 from forkrt.runtime import FORK_TOOL, ForkSpawner, Node, Runtime
 from forkrt.types import Part, Request, model_call, render, user_result, user_text
 
@@ -43,6 +43,37 @@ SYSTEM = (
 )
 TASK = "Answer a batch of questions about this repository. Read the repository first, then split the questions across forked children."
 QID = re.compile(r"\[q\d{2}\]")
+
+
+def make_system() -> str:
+  # A fresh nonce per run keeps provider caches from earlier runs from leaking in.
+  return f"[run {secrets.token_hex(8)}] {SYSTEM}"
+
+
+def scripted_history(repo_text: str, directives: list[str]) -> list:
+  """The scripted parent: it has read the repo and emitted one fork call."""
+  return [
+    user_text(TASK),
+    model_call(READ_REPO.name, {}),
+    user_result(READ_REPO.name, {"repo": repo_text}),
+    model_call(FORK_TOOL.name, {"directives": directives}),
+  ]
+
+
+def shared_prefix_tokens(repo_text: str) -> int:
+  """Estimated size of what fork children share: system + tools + history[:-1]."""
+  return estimate_tokens(make_system(), [READ_REPO, FORK_TOOL], scripted_history(repo_text, [])[:-1])
+
+
+def cache_warning(model: str, prefix_tokens: int) -> str | None:
+  minimum = min_cache_tokens(model)
+  if minimum is None:
+    return (f"WARNING: no implicit-cache minimum known for {model}; cannot tell whether the "
+            f"~{prefix_tokens}-token shared prefix is cacheable.")
+  if prefix_tokens < minimum:
+    return (f"WARNING: the shared prefix is ~{prefix_tokens} tokens (len/4 estimate), below the {minimum}-token "
+            f"implicit-cache minimum for {model}. Fork strategies will likely get no cache hits.")
+  return None
 
 
 class SweepAborted(RuntimeError):
@@ -108,8 +139,7 @@ async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, item
   cfg = STRATEGIES[strategy]
   questions = make_questions(items, n, args.seed)
   backend = make_backend(args, questions)
-  # A fresh nonce per run keeps provider caches from earlier runs from leaking in.
-  system = f"[run {secrets.token_hex(8)}] {SYSTEM}"
+  system = make_system()
   spawner = {"fork": ForkSpawner, "reread": lambda: RereadSpawner(repo_text), "brief": lambda: BriefSpawner(brief)}[cfg["spawner"]]()
   rt = Runtime(
     backend, system, tools=[READ_REPO], handlers={READ_REPO.name: lambda a: {"repo": repo_text}},
@@ -117,12 +147,7 @@ async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, item
     priming=cfg["priming"], explicit=cfg["explicit"], ttl_s=args.ttl,
   )
   directives = [q["text"] for q in questions]
-  root = Node(id="root", depth=0, history=[
-    user_text(TASK),
-    model_call(READ_REPO.name, {}),
-    user_result(READ_REPO.name, {"repo": repo_text}),
-    model_call(FORK_TOOL.name, {"directives": directives}),
-  ])
+  root = Node(id="root", depth=0, history=scripted_history(repo_text, directives))
   t0 = time.monotonic()
   out = await rt.dispatch_fork(root, {"directives": directives})
   wall = time.monotonic() - t0
@@ -172,6 +197,9 @@ async def main_async(args) -> None:
   if unknown:
     sys.exit(f"unknown strategies: {unknown}")
   ns = [int(x) for x in args.n.split(",")]
+  warning = cache_warning(args.model, shared_prefix_tokens(repo_text))
+  if warning:
+    print(warning, file=sys.stderr, flush=True)
   jobs = [(s, n, r) for s in strategies for n in ns for r in range(args.repeats)]
   # Shuffled so provider-side drift (load, rate limits) hits all strategies equally.
   random.Random(args.seed).shuffle(jobs)

@@ -46,6 +46,11 @@ def segments(system: str, tools: list[Tool], msgs: list[Msg]) -> tuple[list[str]
   return segs, ends
 
 
+def estimate_tokens(system: str, tools: list[Tool], msgs: list[Msg]) -> int:
+  """Same len // 4 per-segment estimate the mock bills with; real tokenizers differ."""
+  return sum(tokens(s) for s in segments(system, tools, msgs)[0])
+
+
 def chain(segs: list[str]) -> tuple[list[str], list[int]]:
   """Chain hashes and cumulative token counts after each segment."""
   hashes, cums = [], []
