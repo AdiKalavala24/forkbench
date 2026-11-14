@@ -1,0 +1,32 @@
+forkbench report: 60 runs (0 failed), backend mock/mock
+SIMULATED: these numbers come from the offline mock backend. They show the shape of the result,
+not real provider costs, latencies or accuracy.
+Costs are shadow costs at list prices (see forkrt/pricing.py); medians over repeats.
+
+N = 1
+  naive_reread: cost $0.01706 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.12s, p50 call 0.12s, runs 3
+  naive_brief: cost $0.00033 (0.02x naive_reread), cached 0%, accuracy 100%, wall 0.01s, p50 call 0.01s, runs 3
+  fork_unprimed: cost $0.01710 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.12s, p50 call 0.12s, runs 3
+  fork_primed: cost $0.01710 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.12s, p50 call 0.12s, runs 3
+  fork_explicit: cost $0.01880 (1.10x naive_reread), cached 100%, accuracy 100%, wall 0.02s, p50 call 0.02s, runs 3
+
+N = 4
+  naive_reread: cost $0.06823 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.12s, p50 call 0.12s, runs 3
+  naive_brief: cost $0.00131 (0.02x naive_reread), cached 0%, accuracy 50%, wall 0.01s, p50 call 0.00s, runs 3
+  fork_unprimed: cost $0.06838 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.12s, p50 call 0.12s, runs 3
+  fork_primed: cost $0.02235 (0.33x naive_reread), cached 75%, accuracy 100%, wall 0.14s, p50 call 0.01s, runs 3
+  fork_explicit: cost $0.02406 (0.35x naive_reread), cached 100%, accuracy 100%, wall 0.02s, p50 call 0.01s, runs 3
+
+N = 8
+  naive_reread: cost $0.13646 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.12s, p50 call 0.12s, runs 3
+  naive_brief: cost $0.00262 (0.02x naive_reread), cached 0%, accuracy 38%, wall 0.01s, p50 call 0.00s, runs 3
+  fork_unprimed: cost $0.13675 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.12s, p50 call 0.12s, runs 3
+  fork_primed: cost $0.02936 (0.22x naive_reread), cached 87%, accuracy 100%, wall 0.15s, p50 call 0.01s, runs 3
+  fork_explicit: cost $0.03107 (0.23x naive_reread), cached 100%, accuracy 100%, wall 0.02s, p50 call 0.01s, runs 3
+
+N = 16
+  naive_reread: cost $0.27293 (1.00x naive_reread), cached 0%, accuracy 100%, wall 0.25s, p50 call 0.12s, runs 3
+  naive_brief: cost $0.00524 (0.02x naive_reread), cached 0%, accuracy 44%, wall 0.01s, p50 call 0.00s, runs 3
+  fork_unprimed: cost $0.15078 (0.55x naive_reread), cached 50%, accuracy 100%, wall 0.14s, p50 call 0.07s, runs 3
+  fork_primed: cost $0.04339 (0.16x naive_reread), cached 94%, accuracy 100%, wall 0.17s, p50 call 0.01s, runs 3
+  fork_explicit: cost $0.04509 (0.17x naive_reread), cached 100%, accuracy 100%, wall 0.04s, p50 call 0.01s, runs 3
