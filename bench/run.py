@@ -24,6 +24,7 @@ from bench.repo import build_brief, load_repo, make_questions, norm
 from bench.spawners import READ_REPO, BriefSpawner, RereadSpawner
 from forkrt.backends.base import Backend
 from forkrt.backends.mock import MockBackend
+from forkrt.errors import fatal_reason
 from forkrt.runtime import FORK_TOOL, ForkSpawner, Node, Runtime
 from forkrt.types import Part, Request, model_call, render, user_result, user_text
 
@@ -41,6 +42,10 @@ SYSTEM = (
 )
 TASK = "Answer a batch of questions about this repository. Read the repository first, then split the questions across forked children."
 QID = re.compile(r"\[q\d{2}\]")
+
+
+class SweepAborted(RuntimeError):
+  pass
 
 
 def mock_responder(questions: list[dict]):
@@ -145,14 +150,22 @@ async def main_async(args) -> None:
   out.parent.mkdir(parents=True, exist_ok=True)
   with out.open("a") as f:
     for i, (s, n, r) in enumerate(jobs):
+      fatal = None
       try:
         row = await run_one(args, s, n, r, repo_text, items, brief)
       except Exception as e:
         row = {"strategy": s, "n": n, "repeat": r, "backend": args.backend, "error": f"{type(e).__name__}: {e}"}
+        fatal = fatal_reason(e, args.model)
       f.write(json.dumps(row) + "\n")
       f.flush()
-      status = row.get("error") or f"cost=${row['shadow_cost_usd']:.5f} cached={row['cached_frac']:.0%} acc={row['accuracy']}"
+      if "error" in row:
+        status = f"ERROR {row['error'][:200]}"
+      else:
+        status = f"cost=${row['shadow_cost_usd']:.5f} cached={row['cached_frac']:.0%} acc={row['accuracy']}"
       print(f"[{i + 1}/{len(jobs)}] {s} n={n} r={r}: {status}", flush=True)
+      if fatal:
+        # Every later run would fail the same way; stop instead of burning quota.
+        raise SweepAborted(f"{fatal}. Aborted after {i + 1}/{len(jobs)} runs; rows so far are in {out}.")
 
 
 def parse_args(argv=None):
@@ -179,7 +192,11 @@ def parse_args(argv=None):
 
 
 def main(argv=None) -> None:
-  asyncio.run(main_async(parse_args(argv)))
+  try:
+    asyncio.run(main_async(parse_args(argv)))
+  except SweepAborted as e:
+    print(f"\nSWEEP ABORTED: {e}", file=sys.stderr)
+    sys.exit(2)
 
 
 if __name__ == "__main__":

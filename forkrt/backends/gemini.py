@@ -30,6 +30,7 @@ from google.genai import errors as genai_errors
 from google.genai import types as gt
 
 from forkrt.backends.base import Backend
+from forkrt.errors import is_daily_quota
 from forkrt.types import Msg, Part, PrefixHandle, Request, Response, Tool, Usage
 
 RETRY_CODES = {429, 500, 503}
@@ -142,7 +143,8 @@ class GeminiBackend(Backend):
       try:
         resp = await self.client.aio.models.generate_content(model=self.model, contents=contents, config=config)
       except genai_errors.APIError as e:
-        if e.code not in RETRY_CODES or attempt == self.max_retries:
+        # A per-day quota will not reset within any reasonable backoff.
+        if e.code not in RETRY_CODES or is_daily_quota(e) or attempt == self.max_retries:
           raise
         delay = self.base_backoff_s * 2 ** attempt + random.uniform(0, self.base_backoff_s)
         retries += 1

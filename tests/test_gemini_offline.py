@@ -97,3 +97,19 @@ def test_non_retryable_error_raises():
   be = GeminiBackend(client=_client(Models()), base_backoff_s=0.001)
   with pytest.raises(errors.ClientError):
     asyncio.run(be.generate(Request("s", [user_text("hi")], [])))
+
+
+def test_daily_quota_429_is_not_retried():
+  class Models:
+    n = 0
+
+    async def generate_content(self, model, contents, config):
+      self.n += 1
+      raise errors.ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+        "message": "Quota exceeded for quota metric, quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"}})
+
+  models = Models()
+  be = GeminiBackend(client=_client(models), base_backoff_s=0.001)
+  with pytest.raises(errors.ClientError):
+    asyncio.run(be.generate(Request("s", [user_text("hi")], [])))
+  assert models.n == 1

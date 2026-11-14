@@ -133,3 +133,62 @@ def test_report_handles_none_metrics_and_groups_errors(tmp_path):
   assert exc.value.code == 1
   text = summarize([err("a", "401"), err("b", "401")])
   assert "none succeeded" in text and "2x 401" in text and "N = " not in text
+
+
+class FakeAPIError(Exception):
+  def __init__(self, code, message):
+    super().__init__(f"{code} {message}")
+    self.code = code
+
+
+def _sweep_with_error(tmp_path, monkeypatch, exc):
+  import json
+  from bench import run
+
+  repo = _fake_repo(tmp_path)
+  out = tmp_path / "rows.jsonl"
+
+  async def failing(*a, **kw):
+    raise exc
+
+  monkeypatch.setattr(run, "run_one", failing)
+  code = None
+  try:
+    run.main(["--repo-path", str(repo), "--subdir", "src/pkg", "-n", "1,2", "--repeats", "1",
+              "--out", str(out), "--latency-scale", "0"])
+  except SystemExit as e:
+    code = e.code
+  return code, [json.loads(l) for l in out.read_text().splitlines()]
+
+
+def test_failed_runs_print_error_not_zero_cost(tmp_path, monkeypatch, capsys):
+  code, rows = _sweep_with_error(tmp_path, monkeypatch, RuntimeError("x" * 500))
+  printed = capsys.readouterr().out
+  assert code is None and len(rows) == 10
+  assert "cost=" not in printed and printed.count("ERROR RuntimeError: x") == 10
+  assert all(len(line.split("ERROR ", 1)[1]) == 200 for line in printed.splitlines())
+
+
+def test_sweep_aborts_on_fatal_errors(tmp_path, monkeypatch, capsys):
+  import pytest
+
+  cases = [
+    (FakeAPIError(400, "API key not valid. Please pass a valid API key. API_KEY_INVALID"), "API key was rejected"),
+    (FakeAPIError(401, "UNAUTHENTICATED"), "authentication failed"),
+    (FakeAPIError(403, "PERMISSION_DENIED"), "permission denied"),
+    (FakeAPIError(404, "models/gemini-9 is not found"), "'mock' is misspelled, retired"),
+    (FakeAPIError(429, "Quota exceeded for quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"), "daily quota"),
+    (FakeAPIError(429, "limit reached: requests per day"), "daily quota"),
+  ]
+  for i, (exc, cause) in enumerate(cases):
+    code, rows = _sweep_with_error(tmp_path / str(i), monkeypatch, exc)
+    err = capsys.readouterr().err
+    assert code == 2 and len(rows) == 1 and "error" in rows[0], exc
+    assert "SWEEP ABORTED" in err and cause in err and "Aborted after 1/10 runs" in err
+
+
+def test_sweep_continues_on_transient_errors(tmp_path, monkeypatch):
+  for i, exc in enumerate([FakeAPIError(429, "GenerateRequestsPerMinutePerProject"), FakeAPIError(400, "bad request"),
+                           FakeAPIError(503, "overloaded")]):
+    code, rows = _sweep_with_error(tmp_path / str(i), monkeypatch, exc)
+    assert code is None and len(rows) == 10
