@@ -34,8 +34,41 @@ def test_config_with_and_without_prefix():
   cfg = be._config(Request("sys", msgs, [FORK_TOOL], prefix=PrefixHandle("cachedContents/x", 1, 5000)))
   assert cfg.system_instruction is None and cfg.tools is None and cfg.cached_content == "cachedContents/x"
   assert be.to_content(msgs[1]).parts[0].thought_signature is None
-  assert GeminiBackend("gemini-3-flash", client=object()).to_content(msgs[1]).parts[0].thought_signature == SKIP_SIGNATURE
   assert GeminiBackend("gemini-2.5-pro", client=object()).thinking_budget is None
+
+
+MSGS = [user_text("hi"), model_call("fork", {"directives": ["a"]}), user_result("fork", {"x": 1})]
+
+
+def test_gemini3_config_uses_thinking_level_and_no_temperature():
+  for model in ["gemini-3.8-flash", "gemini-3-pro-preview"]:
+    be = GeminiBackend(model, client=object())
+    for prefix in [None, PrefixHandle("cachedContents/x", 1, 5000)]:
+      cfg = be._config(Request("sys", MSGS, [FORK_TOOL], prefix=prefix))
+      assert cfg.thinking_config.thinking_level == gt.ThinkingLevel.LOW
+      assert cfg.thinking_config.thinking_budget is None
+      assert cfg.temperature is None
+      dumped = cfg.model_dump(exclude_none=True)
+      assert "temperature" not in dumped and "thinking_budget" not in dumped["thinking_config"]
+    assert be.to_content(MSGS[1]).parts[0].thought_signature == SKIP_SIGNATURE
+  cfg = GeminiBackend("gemini-3.8-flash", thinking_level="high", client=object())._config(Request("s", MSGS, []))
+  assert cfg.thinking_config.thinking_level == gt.ThinkingLevel.HIGH
+  with pytest.raises(ValueError, match="thinking_level"):
+    GeminiBackend("gemini-3.8-flash", thinking_level="extreme", client=object())
+  with pytest.raises(ValueError, match="not thinking_budget"):
+    GeminiBackend("gemini-3.8-flash", thinking_budget=0, client=object())
+
+
+def test_older_models_keep_thinking_budget_and_temperature_zero():
+  for model, budget in [("gemini-2.5-flash", 0), ("gemini-2.5-flash-lite", 0), ("gemini-2.5-pro", None)]:
+    be = GeminiBackend(model, thinking_level="HIGH", client=object())
+    cfg = be._config(Request("sys", MSGS, [FORK_TOOL]))
+    assert cfg.temperature == 0
+    if budget is None:
+      assert cfg.thinking_config is None
+    else:
+      assert cfg.thinking_config.thinking_budget == 0 and cfg.thinking_config.thinking_level is None
+    assert be.to_content(MSGS[1]).parts[0].thought_signature is None
 
 
 def test_parse_skips_thoughts_and_splits_usage():

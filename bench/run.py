@@ -100,7 +100,7 @@ def make_backend(args, questions: list[dict]) -> Backend:
   if args.backend == "mock":
     return MockBackend(mock_responder(questions), explicit=True, latency_scale=args.latency_scale)
   from forkrt.backends.gemini import GeminiBackend
-  return GeminiBackend(model=args.model)
+  return GeminiBackend(model=args.model, thinking_level=args.thinking_level)
 
 
 async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, items, brief: str) -> dict:
@@ -203,6 +203,8 @@ def parse_args(argv=None):
   p.add_argument("--strategies", default=",".join(STRATEGIES))
   p.add_argument("--seed", type=int, default=0)
   p.add_argument("--ttl", type=int, default=300, help="explicit cache TTL in seconds")
+  p.add_argument("--thinking-level", default="LOW", choices=["MINIMAL", "LOW", "MEDIUM", "HIGH"],
+                 type=str.upper, help="gemini-3 models only (default LOW); older models use thinking_budget=0")
   p.add_argument("--latency-scale", type=float, default=1.0, help="mock backend only")
   p.add_argument("--trace", default=None, help="append per-call JSONL traces to this path")
   args = p.parse_args(argv)

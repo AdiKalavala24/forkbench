@@ -16,6 +16,13 @@ Caching differences vs Anthropic that matter for forking:
   uses cached_content may not also send system_instruction or tools.
 - Whether explicit caching is available on the free tier is unconfirmed;
   open_prefix returns None on any error and the runtime falls back to implicit.
+
+Model families:
+- gemini-3*: thinking is controlled by thinking_config.thinking_level (default
+  LOW). thinking_budget is never sent (sending both is a 400), and temperature
+  is left at the provider default, as Google recommends for Gemini 3.
+- older (2.5): thinking_budget=0 (Flash / Flash-Lite; 2.5 Pro cannot disable
+  thinking and gets the provider default) and temperature 0.
 """
 from __future__ import annotations
 
@@ -34,10 +41,11 @@ from forkrt.errors import is_daily_quota
 from forkrt.types import Msg, Part, PrefixHandle, Request, Response, Tool, Usage
 
 RETRY_CODES = {429, 500, 503}
-# UNTESTED: Gemini 3 models validate thought signatures on function-call parts.
-# Synthetic calls we construct (the fork tail) have none, so attach the
-# documented bypass value.
+# Gemini 3 strictly validates thought signatures on function-call parts and
+# rejects calls without one. Synthetic calls we construct (the fork tail) have
+# none, so they carry the documented bypass value. UNTESTED against the live API.
 SKIP_SIGNATURE = b"skip_thought_signature_validator"
+THINKING_LEVELS = {"MINIMAL", "LOW", "MEDIUM", "HIGH"}
 _DEFAULT = object()
 
 
@@ -49,16 +57,26 @@ class GeminiBackend(Backend):
     model: str = "gemini-2.5-flash",
     api_key: str | None = None,
     thinking_budget: Any = _DEFAULT,
+    thinking_level: str = "LOW",
     max_retries: int = 5,
     base_backoff_s: float = 2.0,
     client: Any = None,
   ):
     self.model = model
-    # thinking_budget=0 disables thinking on 2.5 Flash / Flash-Lite; 2.5 Pro
-    # cannot disable thinking, so it gets the provider default (None).
-    if thinking_budget is _DEFAULT:
+    self.gen3 = model.startswith("gemini-3")
+    if self.gen3:
+      if thinking_budget is not _DEFAULT:
+        raise ValueError(f"{model} takes thinking_level, not thinking_budget (sending both is a 400)")
+      thinking_budget = None
+      thinking_level = thinking_level.upper()
+      if thinking_level not in THINKING_LEVELS:
+        raise ValueError(f"thinking_level must be one of {sorted(THINKING_LEVELS)}, got {thinking_level!r}")
+    elif thinking_budget is _DEFAULT:
+      # 0 disables thinking on 2.5 Flash / Flash-Lite; 2.5 Pro cannot disable
+      # thinking, so it gets the provider default (None).
       thinking_budget = None if "pro" in model else 0
     self.thinking_budget = thinking_budget
+    self.thinking_level = thinking_level if self.gen3 else None
     self.max_retries = max_retries
     self.base_backoff_s = base_backoff_s
     self.last_prefix_error = None
@@ -78,7 +96,7 @@ class GeminiBackend(Backend):
       return gt.Part(text=p.text)
     if p.kind == "call":
       part = gt.Part(function_call=gt.FunctionCall(name=p.name, args=p.args))
-      if self.model.startswith("gemini-3"):
+      if self.gen3:
         part.thought_signature = SKIP_SIGNATURE
       return part
     response = p.result if isinstance(p.result, dict) else {"result": p.result}
@@ -98,12 +116,16 @@ class GeminiBackend(Backend):
 
   def _config(self, req: Request) -> gt.GenerateContentConfig:
     kw: dict[str, Any] = {
-      "temperature": 0,
       "max_output_tokens": req.max_tokens,
       "automatic_function_calling": gt.AutomaticFunctionCallingConfig(disable=True),
     }
-    if self.thinking_budget is not None:
-      kw["thinking_config"] = gt.ThinkingConfig(thinking_budget=self.thinking_budget)
+    if self.gen3:
+      # No temperature and never thinking_budget for Gemini 3.
+      kw["thinking_config"] = gt.ThinkingConfig(thinking_level=self.thinking_level)
+    else:
+      kw["temperature"] = 0
+      if self.thinking_budget is not None:
+        kw["thinking_config"] = gt.ThinkingConfig(thinking_budget=self.thinking_budget)
     if req.prefix is not None:
       # System instruction and tools live inside the cache and must be omitted.
       kw["cached_content"] = req.prefix.name

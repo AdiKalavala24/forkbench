@@ -246,3 +246,14 @@ def test_check_run_rejects_silent_children():
     check_run({"answers": ["a"]}, rt, 3)
   with pytest.raises(RunFailed, match="rejected"):
     check_run({"error": "fork depth cap"}, rt, 1)
+
+
+def test_thinking_level_flag_reaches_gemini_backend(monkeypatch):
+  from bench import run
+
+  monkeypatch.setenv("GEMINI_API_KEY", "test-not-a-key")
+  args = run.parse_args(["--backend", "gemini", "--model", "gemini-3.8-flash", "--thinking-level", "medium"])
+  assert args.thinking_level == "MEDIUM"
+  be = run.make_backend(args, [])
+  assert be.thinking_level == "MEDIUM" and be.thinking_budget is None and be._client is None
+  assert run.parse_args([]).thinking_level == "LOW"

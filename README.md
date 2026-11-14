@@ -104,7 +104,7 @@ These are also in the header of `forkrt/backends/gemini.py`.
 - **Usage accounting differs.** Gemini's `prompt_token_count` *includes* cached tokens (uncached = prompt − cached), and output = candidates + thoughts tokens. Anthropic's `input_tokens` *excludes* cached reads and reports cache writes separately, with a write premium.
 - **Explicit caches** have a TTL and an hourly storage charge. The system instruction and tools must live *inside* the cache. A request that uses `cached_content` sends only the messages after the cached ones and omits `system_instruction` and `tools`.
 - **Free tier:** whether explicit caching works there is unconfirmed. The runtime falls back to implicit caching and records the reason.
-- Adapter defaults: temperature 0, automatic function calling disabled, `thinking_budget=0` (works on 2.5 Flash and Flash-Lite. 2.5 Pro cannot disable thinking, so it gets the provider default). Thought parts are skipped in the output, but the native `Content` is kept in `Msg.raw` so thought signatures round-trip. 429/500/503 are retried with exponential backoff plus jitter, and latency is measured for the successful attempt only.
+- Adapter defaults: automatic function calling disabled. **Gemini 3** (`gemini-3*`): `thinking_config.thinking_level` (default `LOW`, `--thinking-level` on `bench.run`), never `thinking_budget` (sending both is a 400), and temperature left at the provider default, as Google recommends. Synthetic fork-call parts carry a dummy thought signature because Gemini 3 rejects function calls without one. **Older models**: temperature 0 and `thinking_budget=0` (works on 2.5 Flash and Flash-Lite. 2.5 Pro cannot disable thinking, so it gets the provider default). Thought parts are skipped in the output, but the native `Content` is kept in `Msg.raw` so thought signatures round-trip. 429/500/503 are retried with exponential backoff plus jitter, and latency is measured for the successful attempt only.
 
 **Pricing** (`forkrt/pricing.py`): list prices for the paid tier at ≤200k-token prompts. **Verify them against the current Gemini pricing page before trusting any dollar figure.** On the free tier every figure is a *shadow cost*: what the traffic would cost if billed. Conservative assumption (flagged): creating an explicit cache is billed at the normal input price. Storage is accounted for the time actually held. If the provider bills the full TTL even when a cache is deleted early, this underestimates storage, so keep `--ttl` short.
 
@@ -117,7 +117,7 @@ Verified offline:
 
 **Not verified** (no `GEMINI_API_KEY` was available):
 - Any live Gemini call: real implicit-cache hit rates, whether the priming gate actually helps on Gemini, explicit-cache creation, minimum sizes and free-tier behavior, real latencies and costs, and real answer accuracy.
-- Gemini 3 support: synthetic function-call parts get `thought_signature=b"skip_thought_signature_validator"`. This is **UNTESTED**.
+- Gemini 3 against the live API: `thinking_level` handling and the dummy `thought_signature=b"skip_thought_signature_validator"` on synthetic function-call parts are unit-tested offline only.
 - The price table values.
 
 ## Next steps
