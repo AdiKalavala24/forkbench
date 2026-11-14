@@ -7,7 +7,8 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
-from collections import defaultdict
+import sys
+from collections import Counter, defaultdict
 
 from bench.run import STRATEGIES
 
@@ -19,9 +20,28 @@ def _median(rows: list[dict], key: str) -> float | None:
   return statistics.median(vals) if vals else None
 
 
+def _fmt(v: float | None, spec: str, pre: str = "", post: str = "") -> str:
+  return "n/a" if v is None else f"{pre}{format(v, spec)}{post}"
+
+
+def _errors(failed: list[dict]) -> list[str]:
+  """Error rows grouped by message, most frequent first."""
+  counts = Counter(r.get("error") for r in failed)
+  where: dict[str, set[str]] = defaultdict(set)
+  for r in failed:
+    where[r.get("error")].add(f"{r.get('strategy')} n={r.get('n')}")
+  lines = [f"Failed runs: {len(failed)}"]
+  for msg, k in counts.most_common():
+    lines.append(f"  {k}x {msg}")
+    lines.append(f"     in: {', '.join(sorted(where[msg]))}")
+  return lines
+
+
 def summarize(rows: list[dict]) -> str:
   ok = [r for r in rows if "error" not in r]
   failed = [r for r in rows if "error" in r]
+  if not ok:
+    return "\n".join([f"forkbench report: {len(rows)} runs, none succeeded"] + _errors(failed)) + "\n"
   backends = sorted({f"{r.get('backend')}/{r.get('model')}" for r in ok})
   lines = [f"forkbench report: {len(rows)} runs ({len(failed)} failed), backend {', '.join(backends) or 'n/a'}"]
   if any(r.get("backend") == "mock" for r in rows):
@@ -41,14 +61,11 @@ def summarize(rows: list[dict]) -> str:
     for s in strategies:
       g = groups[(n, s)]
       c = _median(g, "shadow_cost_usd")
-      rel = f"{c / base:.2f}x {BASELINE}" if base else f"no {BASELINE} baseline"
-      cached = _median(g, "cached_frac")
-      acc = _median(g, "accuracy")
-      wall = _median(g, "wall_s")
-      p50 = _median(g, "p50_call_latency_s")
+      rel = f"{c / base:.2f}x {BASELINE}" if base and c is not None else f"no {BASELINE} baseline"
       lines.append(
-        f"  {s}: cost ${c:.5f} ({rel}), cached {cached:.0%}, accuracy {acc:.0%}, "
-        f"wall {wall:.2f}s, p50 call {p50:.2f}s, runs {len(g)}"
+        f"  {s}: cost {_fmt(c, '.5f', pre='$')} ({rel}), cached {_fmt(_median(g, 'cached_frac'), '.0%')}, "
+        f"accuracy {_fmt(_median(g, 'accuracy'), '.0%')}, wall {_fmt(_median(g, 'wall_s'), '.2f', post='s')}, "
+        f"p50 call {_fmt(_median(g, 'p50_call_latency_s'), '.2f', post='s')}, runs {len(g)}"
       )
       retries = sum(r.get("retries", 0) for r in g)
       if retries:
@@ -59,9 +76,7 @@ def summarize(rows: list[dict]) -> str:
 
   if failed:
     lines.append("")
-    lines.append("Failed runs:")
-    for r in failed:
-      lines.append(f"  {r.get('strategy')} n={r.get('n')} repeat={r.get('repeat')}: {r['error']}")
+    lines += _errors(failed)
   return "\n".join(lines) + "\n"
 
 
@@ -77,6 +92,8 @@ def main(argv=None) -> None:
     with open(args.out, "w") as f:
       f.write(text)
   print(text, end="")
+  if not any("error" not in r for r in rows):
+    sys.exit(1)
 
 
 if __name__ == "__main__":

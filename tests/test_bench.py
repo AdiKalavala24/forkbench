@@ -107,5 +107,29 @@ def test_report_medians_relative_cost_and_fallback_note():
   assert "naive_reread: cost $2.00000 (1.00x naive_reread)" in text
   assert "fork_explicit: cost $0.50000 (0.25x naive_reread)" in text
   assert "fell back to implicit in 1/1 runs: too small" in text
-  assert "fork_primed n=4 repeat=0: RuntimeError: x" in text
+  assert "1x RuntimeError: x" in text and "in: fork_primed n=4" in text
   assert "|" not in text
+
+
+def test_report_handles_none_metrics_and_groups_errors(tmp_path):
+  import json
+
+  import pytest
+
+  from bench.report import main, summarize
+
+  ok = {"strategy": "fork_primed", "n": 4, "repeat": 0, "backend": "mock", "model": "mock", "shadow_cost_usd": None,
+        "cached_frac": 0.0, "accuracy": 0.0, "wall_s": 0.3, "p50_call_latency_s": None}
+  err = lambda s, msg: {"strategy": s, "n": 4, "repeat": 0, "backend": "gemini", "error": msg}
+  text = summarize([ok, err("naive_reread", "ClientError: 404"), err("fork_primed", "ClientError: 404"), err("fork_primed", "boom")])
+  assert "p50 call n/a," in text and "cost n/a (" in text
+  assert "Failed runs: 3" in text and "2x ClientError: 404" in text and "1x boom" in text
+  assert text.index("2x ClientError: 404") < text.index("1x boom")
+
+  only_errors = tmp_path / "e.jsonl"
+  only_errors.write_text("\n".join(json.dumps(r) for r in [err("a", "401"), err("b", "401")]) + "\n")
+  with pytest.raises(SystemExit) as exc:
+    main([str(only_errors)])
+  assert exc.value.code == 1
+  text = summarize([err("a", "401"), err("b", "401")])
+  assert "none succeeded" in text and "2x 401" in text and "N = " not in text
