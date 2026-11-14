@@ -37,3 +37,18 @@ def test_norm_and_brief():
   brief = build_brief(ITEMS)
   assert "pkg/a.py: alpha, dup, C" in brief and "pkg/b.py: dup, beta, gamma, Z" in brief
   assert "def " not in brief
+
+
+def test_naive_spawners_share_no_prefix():
+  from bench.spawners import BriefSpawner, RereadSpawner
+  from forkrt.runtime import Node
+  from forkrt.types import render
+
+  parent = Node(id="root", depth=0, history=[])
+  for spawner in (RereadSpawner("REPO"), BriefSpawner("BRIEF")):
+    specs = spawner.children(parent, ["[q00] one", "[q01] two"])
+    assert [s.shared_msgs for s in specs] == [[], []]
+    firsts = [render(s.history[0].parts[0]) for s in specs]
+    assert firsts[0] != firsts[1] and "[q00]" in firsts[0]
+  reread = RereadSpawner("REPO").children(parent, ["[q00] one"])[0]
+  assert reread.history[-1].parts[0].result == {"repo": "REPO"}
