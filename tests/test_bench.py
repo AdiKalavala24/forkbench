@@ -88,3 +88,24 @@ def test_runner_writes_rows_and_catches_errors(tmp_path, monkeypatch):
   assert ok[("fork_explicit", 3)]["explicit_fallbacks"] == 0 and ok[("fork_explicit", 3)]["cache_create_tokens"] > 0
   assert ok[("fork_primed", 3)]["input_cached"] > 0 and ok[("fork_unprimed", 3)]["input_cached"] == 0
   assert ok[("naive_reread", 3)]["input_cached"] == 0
+
+
+def test_report_medians_relative_cost_and_fallback_note():
+  from bench.report import summarize
+
+  base = {"backend": "mock", "model": "mock", "n": 4, "cached_frac": 0.0, "accuracy": 1.0, "wall_s": 1.0,
+          "p50_call_latency_s": 0.5, "retries": 0, "backoff_s": 0, "explicit_fallbacks": 0, "explicit_error": None}
+  rows = [
+    {**base, "strategy": "naive_reread", "repeat": 0, "shadow_cost_usd": 1.0},
+    {**base, "strategy": "naive_reread", "repeat": 1, "shadow_cost_usd": 3.0},
+    {**base, "strategy": "naive_reread", "repeat": 2, "shadow_cost_usd": 2.0},
+    {**base, "strategy": "fork_explicit", "repeat": 0, "shadow_cost_usd": 0.5, "explicit_fallbacks": 1, "explicit_error": "too small"},
+    {"strategy": "fork_primed", "n": 4, "repeat": 0, "backend": "mock", "error": "RuntimeError: x"},
+  ]
+  text = summarize(rows)
+  assert "SIMULATED" in text and "N = 4" in text
+  assert "naive_reread: cost $2.00000 (1.00x naive_reread)" in text
+  assert "fork_explicit: cost $0.50000 (0.25x naive_reread)" in text
+  assert "fell back to implicit in 1/1 runs: too small" in text
+  assert "fork_primed n=4 repeat=0: RuntimeError: x" in text
+  assert "|" not in text
