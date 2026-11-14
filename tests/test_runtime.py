@@ -2,6 +2,7 @@ import asyncio
 import json
 
 from forkrt.backends.mock import MockBackend
+from forkrt.pricing import cost
 from forkrt.runtime import Runtime
 from forkrt.types import Part, Tool
 
@@ -85,7 +86,7 @@ def scripted_root(n):
 
 def run_scripted(n, **kw):
   async def main():
-    be = MockBackend(fork_responder, latency_scale=0, **kw.pop("backend_kw", {}))
+    be = MockBackend(fork_responder, **{"latency_scale": 0, **kw.pop("backend_kw", {})})
     rt = Runtime(be, "sys", **kw)
     root = scripted_root(n)
     out = await rt.dispatch_fork(root, root.history[-1].parts[0].args)
@@ -158,3 +159,45 @@ def test_no_deadlock_when_priming_child_raises():
   out = asyncio.run(main())
   assert "child error" in out["answers"][0] and "boom" in out["answers"][0]
   assert out["answers"][1:] == ["done:d1", "done:d2", "done:d3"]
+
+
+# ---- explicit caching ----
+
+def test_explicit_mode_caches_all_children_and_charges_storage():
+  n = 4
+  rt, _, out = run_scripted(n, explicit=True, backend_kw={"explicit": True, "latency_scale": 0.01})
+  assert out == {"answers": [f"done:d{i}" for i in range(n)]}
+  assert len(rt.records) == n
+  for r in rt.records:
+    assert r.prefix is not None
+    assert r.usage.input_cached / (r.usage.input_cached + r.usage.input_uncached) > 0.9
+  t = rt.totals()
+  assert t["explicit_fallbacks"] == 0 and t["explicit_errors"] == []
+  assert t["cache_create_tokens"] > 0 and t["storage_token_seconds"] > 0
+  assert rt.total_cost() > cost("mock", t["usage"])
+
+
+def test_explicit_falls_back_when_prefix_below_minimum():
+  n = 3
+  rt, be, out = run_scripted(n, explicit=True, backend_kw={"explicit": True, "min_cache_tokens": 10**6})
+  assert out == {"answers": [f"done:d{i}" for i in range(n)]}
+  t = rt.totals()
+  assert t["explicit_fallbacks"] == 1 and "below minimum" in t["explicit_errors"][0]
+  assert t["cache_create_tokens"] == 0 and t["storage_token_seconds"] == 0
+  assert all(r.prefix is None for r in rt.records)
+  assert be.pinned == {}
+
+
+def test_explicit_falls_back_when_open_prefix_raises():
+  class Broken(MockBackend):
+    async def open_prefix(self, *a, **kw):
+      raise ConnectionError("no network")
+
+  async def main():
+    rt = Runtime(Broken(fork_responder, explicit=True, latency_scale=0), "sys", explicit=True)
+    root = scripted_root(2)
+    return rt, await rt.dispatch_fork(root, root.history[-1].parts[0].args)
+
+  rt, out = asyncio.run(main())
+  assert out == {"answers": ["done:d0", "done:d1"]}
+  assert rt.explicit_fallbacks == 1 and "no network" in rt.explicit_errors[0]

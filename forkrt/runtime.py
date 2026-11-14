@@ -12,6 +12,17 @@ serve it:
 - the system prompt and tool declarations are never changed for children. The
   depth cap is enforced by answering a too-deep fork call with an error result,
   not by removing the fork tool, which would break the cached prefix.
+
+Caching modes:
+- implicit (default): with priming on, child 0 runs its first request to
+  completion before its siblings start, so the provider has committed the
+  shared prefix by the time they send theirs. Without the gate all N children
+  start at once and each pays full price (a cache stampede).
+- explicit: the shared prefix is pinned once with backend.open_prefix(), every
+  child request carries the handle, and the cache is closed when the children
+  finish. Storage is accounted as tokens x seconds held. If open_prefix
+  returns None (free tier, below the minimum size, any error) the fork falls
+  back to implicit caching and records the reason.
 """
 from __future__ import annotations
 
@@ -113,6 +124,8 @@ class Runtime:
     spawner: Spawner | None = None,
     max_depth: int = 1,
     priming: bool = True,
+    explicit: bool = False,
+    ttl_s: int = 600,
   ):
     self.backend = backend
     self.system = system
@@ -124,6 +137,12 @@ class Runtime:
     self.spawner = spawner or ForkSpawner()
     self.max_depth = max_depth
     self.priming = priming
+    self.explicit = explicit
+    self.ttl_s = ttl_s
+    self.storage_token_seconds = 0.0
+    self.cache_create_tokens = 0
+    self.explicit_fallbacks = 0
+    self.explicit_errors: list[str] = []
     self.records: list[CallRecord] = []
     self.t0 = time.monotonic()
 
@@ -229,8 +248,38 @@ class Runtime:
       for i, spec in enumerate(specs)
     ]
     shared = specs[0].shared_msgs
-    answers = await self._run_children(children, prime=self.priming and bool(shared))
+    handle = await self._open_prefix(shared) if self.explicit and shared else None
+    for c in children:
+      c.prefix = handle
+    try:
+      # A pinned prefix is already cached, so the priming gate would only add latency.
+      answers = await self._run_children(children, prime=self.priming and bool(shared) and handle is None)
+    finally:
+      if handle is not None:
+        await self._close_prefix(handle)
     return {"answers": answers}
+
+  async def _open_prefix(self, shared: list[Msg]) -> PrefixHandle | None:
+    err = None
+    try:
+      handle = await self.backend.open_prefix(self.system, shared, self.declared_tools, self.ttl_s)
+    except Exception as e:
+      handle, err = None, f"{type(e).__name__}: {e}"
+    if handle is None:
+      self.explicit_fallbacks += 1
+      self.explicit_errors.append(err or self.backend.last_prefix_error or "open_prefix returned None")
+      return None
+    self.cache_create_tokens += handle.tokens
+    return handle
+
+  async def _close_prefix(self, handle: PrefixHandle) -> None:
+    try:
+      await self.backend.close_prefix(handle)
+    except Exception as e:
+      self.explicit_errors.append(f"close_prefix: {type(e).__name__}: {e}")
+    # Accounts the time actually held. If a provider bills the full TTL
+    # regardless of early deletion this underestimates storage; keep ttl_s short.
+    self.storage_token_seconds += handle.tokens * (time.monotonic() - handle.created)
 
   async def run(self, prompt: str) -> str:
     root = Node(id="root", depth=0, history=[user_text(prompt)])
@@ -246,10 +295,14 @@ class Runtime:
       "retries": sum(r.retries for r in self.records),
       "backoff_s": sum(r.backoff_s for r in self.records),
       "latencies": [r.latency_s for r in self.records],
+      "storage_token_seconds": self.storage_token_seconds,
+      "cache_create_tokens": self.cache_create_tokens,
+      "explicit_fallbacks": self.explicit_fallbacks,
+      "explicit_errors": list(self.explicit_errors),
     }
 
   def total_cost(self) -> float:
-    return cost(self.backend.model, self.totals()["usage"])
+    return cost(self.backend.model, self.totals()["usage"], self.storage_token_seconds, self.cache_create_tokens)
 
   def dump_trace(self, path: str) -> None:
     with open(path, "a") as f:
