@@ -218,23 +218,38 @@ class Runtime:
         primed.set()
 
   async def _run_children(self, children: list[Node], prime: bool) -> list[str]:
-    async def guarded(child: Node, wait: asyncio.Event | None, primed: asyncio.Event | None) -> str:
+    """Run children and return their answers in order.
+
+    A child exception is never turned into an answer: the first one cancels
+    the remaining siblings and propagates, so callers see the failure.
+    """
+    async def gated(child: Node, wait: asyncio.Event | None, primed: asyncio.Event | None) -> str:
       if wait is not None:
         await wait.wait()
-      try:
-        return await self.run_node(child, primed)
-      except Exception as e:
-        child.answer = f"[child error: {type(e).__name__}: {e}]"
-        return child.answer
+      return await self.run_node(child, primed)
 
     if prime and len(children) > 1:
       # Implicit-cache priming: child 0 completes its first request (which
       # commits the shared prefix to the provider cache) before siblings start.
       gate = asyncio.Event()
-      coros = [guarded(children[0], None, gate)] + [guarded(c, gate, None) for c in children[1:]]
+      coros = [gated(children[0], None, gate)] + [gated(c, gate, None) for c in children[1:]]
     else:
-      coros = [guarded(c, None, None) for c in children]
-    return list(await asyncio.gather(*coros))
+      coros = [gated(c, None, None) for c in children]
+    tasks = [asyncio.create_task(c) for c in coros]
+    try:
+      await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+      # Also reached if the caller is cancelled: never leave orphaned children running.
+      pending = [t for t in tasks if not t.done()]
+      for t in pending:
+        t.cancel()
+      await asyncio.gather(*pending, return_exceptions=True)
+    # Retrieve every exception (so asyncio does not log the others), raise the first.
+    errors = [t.exception() for t in tasks if not t.cancelled()]
+    first = next((e for e in errors if e is not None), None)
+    if first is not None:
+      raise first
+    return [t.result() for t in tasks]
 
   async def dispatch_fork(self, node: Node, args: dict[str, Any]) -> Any:
     if node.depth >= self.max_depth:

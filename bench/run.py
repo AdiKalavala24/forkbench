@@ -48,6 +48,28 @@ class SweepAborted(RuntimeError):
   pass
 
 
+class RunFailed(RuntimeError):
+  """The run produced no usable measurement even though nothing raised."""
+
+
+def check_run(out: dict, rt: Runtime, n_questions: int) -> list[str]:
+  """Guard against failures that were swallowed instead of raised."""
+  if "error" in out:
+    raise RunFailed(f"fork was rejected: {out['error']}")
+  answers = out.get("answers", [])
+  if not rt.records:
+    raise RunFailed("zero model calls were made")
+  if len(answers) != n_questions or not all(isinstance(a, str) for a in answers):
+    raise RunFailed(f"expected {n_questions} string answers, got {answers!r:.200}")
+  # Every child must have made at least one call; one that did not can only
+  # have an answer derived from an exception, not from the model.
+  called = {r.node for r in rt.records}
+  silent = [f"root.{i}" for i in range(n_questions) if f"root.{i}" not in called]
+  if silent:
+    raise RunFailed(f"children made no model calls: {', '.join(silent)}")
+  return answers
+
+
 def mock_responder(questions: list[dict]):
   """Answers correctly only if the repo is in context, or (file_of only) if the brief is."""
   by_id = {q["id"]: q for q in questions}
@@ -103,7 +125,7 @@ async def run_one(args, strategy: str, n: int, repeat: int, repo_text: str, item
   t0 = time.monotonic()
   out = await rt.dispatch_fork(root, {"directives": directives})
   wall = time.monotonic() - t0
-  answers = out.get("answers", [])
+  answers = check_run(out, rt, len(questions))
   correct = sum(norm(a) == norm(q["answer"]) for a, q in zip(answers, questions))
   t = rt.totals()
   u = t["usage"]

@@ -192,3 +192,57 @@ def test_sweep_continues_on_transient_errors(tmp_path, monkeypatch):
                            FakeAPIError(503, "overloaded")]):
     code, rows = _sweep_with_error(tmp_path / str(i), monkeypatch, exc)
     assert code is None and len(rows) == 10
+
+
+def test_backend_that_always_raises_produces_error_rows(tmp_path, monkeypatch):
+  import json
+  from bench import run
+  from forkrt.backends.mock import MockBackend
+
+  class Dead(MockBackend):
+    async def generate(self, req):
+      raise ConnectionError("backend unreachable")
+
+  monkeypatch.setattr(run, "make_backend", lambda args, qs: Dead(latency_scale=0))
+  out = tmp_path / "rows.jsonl"
+  run.main(["--repo-path", str(_fake_repo(tmp_path)), "--subdir", "src/pkg", "-n", "1,3", "--repeats", "1",
+            "--out", str(out), "--latency-scale", "0"])
+  rows = [json.loads(l) for l in out.read_text().splitlines()]
+  assert len(rows) == 10
+  assert all(r.get("error") == "ConnectionError: backend unreachable" for r in rows)
+  assert not any("accuracy" in r for r in rows)
+
+
+def test_run_with_no_calls_is_marked_failed(tmp_path, monkeypatch):
+  import json
+  from bench import run
+  from forkrt.runtime import Runtime
+
+  async def no_calls(self, node, args):
+    return {"answers": [""] * len(args["directives"])}
+
+  monkeypatch.setattr(Runtime, "dispatch_fork", no_calls)
+  out = tmp_path / "rows.jsonl"
+  run.main(["--repo-path", str(_fake_repo(tmp_path)), "--subdir", "src/pkg", "-n", "2", "--repeats", "1",
+            "--strategies", "fork_primed", "--out", str(out), "--latency-scale", "0"])
+  rows = [json.loads(l) for l in out.read_text().splitlines()]
+  assert rows == [{"strategy": "fork_primed", "n": 2, "repeat": 0, "backend": "mock",
+                   "error": "RunFailed: zero model calls were made"}]
+
+
+def test_check_run_rejects_silent_children():
+  import pytest
+  from bench.run import RunFailed, check_run
+  from forkrt.runtime import CallRecord, Runtime
+  from forkrt.backends.mock import MockBackend
+  from forkrt.types import Usage
+
+  rt = Runtime(MockBackend(), "sys")
+  rt.records.append(CallRecord("root.0", 1, "root.0", 3, Usage(), 0, 0, 0, None, 0, 0))
+  assert check_run({"answers": ["a"]}, rt, 1) == ["a"]
+  with pytest.raises(RunFailed, match="root.1"):
+    check_run({"answers": ["a", ""]}, rt, 2)
+  with pytest.raises(RunFailed, match="expected 3"):
+    check_run({"answers": ["a"]}, rt, 3)
+  with pytest.raises(RunFailed, match="rejected"):
+    check_run({"error": "fork depth cap"}, rt, 1)

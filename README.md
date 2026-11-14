@@ -43,7 +43,8 @@ child i        = shared prefix
 
 - **Byte-identical prefix.** Every child sends the same system prompt, the same tool declarations and the same leading messages. Siblings never see each other's directives.
 - **Tools and system prompt are never changed for children.** The depth cap (`max_depth`) is enforced by returning an error result to a too-deep `fork` call. Removing the `fork` tool would change the tool declarations, and those are part of the cached prefix.
-- **Priming gate (implicit caching).** Child 0 runs its first request to completion before its siblings start (an `asyncio.Event`). If all N children started at once, the provider would not have the prefix cached yet and each child would pay full price (a *cache stampede*). The gate is released in a `finally`, so a failing child 0 cannot deadlock its siblings. A child that raises becomes a `[child error: ...]` answer.
+- **Priming gate (implicit caching).** Child 0 runs its first request to completion before its siblings start (an `asyncio.Event`). If all N children started at once, the provider would not have the prefix cached yet and each child would pay full price (a *cache stampede*). The gate is released in a `finally`, so a failing child 0 cannot deadlock its siblings.
+- **Failures propagate.** The first child exception cancels its siblings and is re-raised from `dispatch_fork`. It is never turned into an answer. In the benchmark, a run with zero model calls, a missing answer, or a child that made no call is recorded as an error row.
 - **Explicit caching.** `open_prefix()` pins the shared prefix (system + tools + messages) once, and every child request carries the handle. `close_prefix()` runs in a `finally`. Storage is accounted as tokens × seconds held, and creation as input tokens. If `open_prefix` returns `None` or raises (free tier, prefix below the minimum size, any API error), the fork falls back to implicit caching and records `explicit_fallbacks` and the error string. It never crashes.
 - **Concurrency.** A semaphore bounds in-flight `generate` calls only. It is never held while a parent waits on its children, so nested forks cannot deadlock on it.
 
@@ -110,7 +111,7 @@ These are also in the header of `forkrt/backends/gemini.py`.
 ## What is verified and what is not
 
 Verified offline:
-- The runtime, fork semantics, priming gate, depth cap, explicit-cache fallback and accounting (`tests/test_runtime.py`, mock backend). This includes: children answer in order, primed beats unprimed, explicit mode caches >90% for every child, the shared prefix is identical with siblings isolated, a child at the depth cap gets an error and survives, and there is no deadlock when the priming child raises.
+- The runtime, fork semantics, priming gate, depth cap, explicit-cache fallback and accounting (`tests/test_runtime.py`, mock backend). This includes: children answer in order, primed beats unprimed, explicit mode caches >90% for every child, the shared prefix is identical with siblings isolated, a child at the depth cap gets an error and survives, a priming child that raises neither deadlocks nor is swallowed, and child failures propagate as error rows.
 - The mock cache model (`tests/test_mock.py`), the question generator and runner (`tests/test_bench.py`). The generator yields 16 questions on `requests` for every seed tried.
 - The Gemini adapter against the installed `google-genai` SDK (2.31.0), with no network (`tests/test_gemini_offline.py`). Checked: every class and field used exists, request and cache configs build, cached requests omit system and tools, response parsing skips thoughts and splits usage, retry and backoff work on 429/503, and `open_prefix` returns `None` on error.
 

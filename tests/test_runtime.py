@@ -156,9 +156,50 @@ def test_no_deadlock_when_priming_child_raises():
     root = scripted_root(4)
     return await asyncio.wait_for(rt.dispatch_fork(root, root.history[-1].parts[0].args), timeout=5)
 
-  out = asyncio.run(main())
-  assert "child error" in out["answers"][0] and "boom" in out["answers"][0]
-  assert out["answers"][1:] == ["done:d1", "done:d2", "done:d3"]
+  import pytest
+  with pytest.raises(RuntimeError, match="boom"):
+    asyncio.run(main())
+
+
+def test_child_exception_propagates_and_cancels_siblings():
+  started, finished = [], []
+
+  class Slow(MockBackend):
+    async def generate(self, req):
+      started.append(req.tag)
+      if req.tag == "root.1":
+        raise ConnectionError("down")
+      await asyncio.sleep(5)
+      finished.append(req.tag)
+      return await super().generate(req)
+
+  async def main():
+    rt = Runtime(Slow(fork_responder, latency_scale=0), "sys", priming=False)
+    root = scripted_root(4)
+    try:
+      await asyncio.wait_for(rt.dispatch_fork(root, root.history[-1].parts[0].args), timeout=2)
+    finally:
+      await asyncio.sleep(0)
+    return rt
+
+  import pytest
+  with pytest.raises(ConnectionError, match="down"):
+    asyncio.run(main())
+  assert sorted(started) == ["root.0", "root.1", "root.2", "root.3"] and finished == []
+
+
+def test_model_driven_run_propagates_child_failure():
+  def responder(req):
+    if req.tag.startswith("root."):
+      raise ValueError("child exploded")
+    return fork_responder(req)
+
+  async def main():
+    return await Runtime(MockBackend(responder, latency_scale=0), "sys").run("Task:\n" + CONTEXT)
+
+  import pytest
+  with pytest.raises(ValueError, match="child exploded"):
+    asyncio.run(main())
 
 
 # ---- explicit caching ----
