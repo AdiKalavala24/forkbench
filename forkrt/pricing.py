@@ -33,6 +33,10 @@ PRICES: dict[str, dict[str, float]] = {
   # inp 1.50, cached 0.15, write 1.50, out 7.50, storage 1.00. VERIFY against
   # Google's pricing page before trusting any figure.
   "gemini-3.8-flash": {"inp": 0.75, "cached": 0.075, "write": 0.75, "out": 3.75, "storage": 0.50},
+  # Standard tier, checked 2026-11-30 against ai.google.dev/gemini-api/docs/pricing
+  # and the Google Cloud pricing page. No implicit-cache minimum is published for
+  # this model, so it has no MIN_IMPLICIT_CACHE_TOKENS entry (bench.run warns).
+  "gemini-3.5-flash-lite": {"inp": 0.30, "cached": 0.03, "write": 0.30, "out": 2.50, "storage": 1.00},
   "gemini-2.5-flash": {"inp": 0.30, "cached": 0.03, "write": 0.30, "out": 2.50, "storage": 1.00},
   "gemini-2.5-flash-lite": {"inp": 0.10, "cached": 0.01, "write": 0.10, "out": 0.40, "storage": 1.00},
   "gemini-2.5-pro": {"inp": 1.25, "cached": 0.125, "write": 1.25, "out": 10.00, "storage": 4.50},
