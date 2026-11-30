@@ -4,7 +4,7 @@ A small Python runtime where an agent can **fork itself**: N children branch off
 
 The Gemini backend is first. An Anthropic backend is planned (see Next steps).
 
-> **Status:** everything here has run only against the offline mock backend. No live Gemini calls have been made yet, so there are **no real benchmark numbers**. `docs/mock_report.txt` is **simulated**. It shows the shape of the result, not real costs, latencies or accuracy.
+> **Status:** one small live sweep has run on the Gemini free tier (`gemini-3.5-flash-lite`, N = 4 and 8, 3 repeats). See [First live results](#first-live-results). Everything else has been checked only on the offline mock backend. `docs/mock_report.txt` is **simulated**: it shows the shape of the result, not real costs, latencies or accuracy.
 
 ## Quick start
 
@@ -106,7 +106,7 @@ These are also in the header of `forkrt/backends/gemini.py`.
 - **Minimum cacheable prefix.** `MIN_IMPLICIT_CACHE_TOKENS` in `forkrt/pricing.py` lists them: gemini-3.8-flash 4096, gemini-2.5-flash 1024, gemini-2.5-pro 4096. Before a sweep, `bench.run` estimates the shared prefix (len/4) and warns if it is below the model's minimum, or if the model has no entry.
 - **Usage accounting differs.** Gemini's `prompt_token_count` *includes* cached tokens (uncached = prompt − cached), and output = candidates + thoughts tokens. Anthropic's `input_tokens` *excludes* cached reads and reports cache writes separately, with a write premium.
 - **Explicit caches** have a TTL and an hourly storage charge. The system instruction and tools must live *inside* the cache. A request that uses `cached_content` sends only the messages after the cached ones and omits `system_instruction` and `tools`.
-- **Free tier:** whether explicit caching works there is unconfirmed. The runtime falls back to implicit caching and records the reason.
+- **Free tier:** explicit caching is not available there. Creating a cache on `gemini-3.5-flash-lite` returned `429 RESOURCE_EXHAUSTED: TotalCachedContentStorageTokensPerModelFreeTier ... limit=0`. The runtime fell back to implicit caching and recorded the reason, as designed.
 - Adapter defaults: automatic function calling disabled. **Gemini 3** (`gemini-3*`): `thinking_config.thinking_level` (default `LOW`, `--thinking-level` on `bench.run`), never `thinking_budget` (sending both is a 400), and temperature left at the provider default, as Google recommends. Synthetic fork-call parts carry a dummy thought signature because Gemini 3 rejects function calls without one. **Older models**: temperature 0 and `thinking_budget=0` (works on 2.5 Flash and Flash-Lite. 2.5 Pro cannot disable thinking, so it gets the provider default). Thought parts are skipped in the output, but the native `Content` is kept in `Msg.raw` so thought signatures round-trip. 429/500/503 are retried with exponential backoff plus jitter, and latency is measured for the successful attempt only.
 
 **Pricing** (`forkrt/pricing.py`): list prices for the paid tier at ≤200k-token prompts. **Verify them against the current Gemini pricing page before trusting any dollar figure.** The default model, `gemini-3.8-flash`, is priced at its introductory rates, valid through 2026-12-31 (per 1M tokens: input $0.75, cached $0.075, output $3.75, storage $0.50/hour). They double on 2027-01-01. A model with no entry in the table gets `shadow_cost_usd: null`, and the report prints "no price table for <model>". It never borrows another model's prices. On the free tier every figure is a *shadow cost*: what the traffic would cost if billed. Conservative assumption (flagged): creating an explicit cache is billed at the normal input price. Storage is accounted for the time actually held. If the provider bills the full TTL even when a cache is deleted early, this underestimates storage, so keep `--ttl` short.
@@ -118,14 +118,44 @@ Verified offline:
 - The mock cache model (`tests/test_mock.py`), the question generator and runner (`tests/test_bench.py`). The generator yields 16 questions on `requests` for every seed tried.
 - The Gemini adapter against the installed `google-genai` SDK (2.31.0), with no network (`tests/test_gemini_offline.py`). Checked: every class and field used exists, request and cache configs build, cached requests omit system and tools, response parsing skips thoughts and splits usage, retry and backoff work on 429/503, and `open_prefix` returns `None` on error.
 
-**Not verified** (no `GEMINI_API_KEY` was available):
-- Any live Gemini call: real implicit-cache hit rates, whether the priming gate actually helps on Gemini, explicit-cache creation, minimum sizes and free-tier behavior, real latencies and costs, and real answer accuracy.
-- Gemini 3 against the live API: `thinking_level` handling and the dummy `thought_signature=b"skip_thought_signature_validator"` on synthetic function-call parts are unit-tested offline only.
-- The price table values.
+Verified live (free tier, `gemini-3.5-flash-lite`, see [First live results](#first-live-results)):
+- End-to-end calls through the adapter, including Gemini 3 `thinking_level` and the dummy `thought_signature` on synthetic fork-call parts. Every request in the sweep was accepted.
+- Implicit caching serves the shared fork prefix, and the explicit-cache fallback works when the free tier refuses to create a cache.
+
+**Not verified:**
+- Explicit caching on the paid tier: cache creation, storage billing and the minimum cacheable size.
+- Whether priming reliably helps. The live data is too noisy to tell (see below).
+- Larger N, other models, and runs that are not throttled.
+- The price table values beyond the date they were checked.
+
+## First live results
+
+One sweep on the Gemini **free tier**: `gemini-3.5-flash-lite`, `thinking_level=LOW`, N ∈ {4, 8}, 3 repeats each, `psf/requests` (`src/requests`, ~58k tokens per child). No retries occurred. `fork_explicit` was dropped after a single N=4 run showed the free tier cannot create explicit caches. That run fell back to implicit caching and matched `fork_primed`.
+
+Medians over 3 runs. Costs are **shadow costs** at Standard paid-tier list prices (input $0.30, cached $0.03, output $2.50 per 1M tokens). They were computed from the logged token counts. No explicit cache was created, so storage is zero.
+
+| N | Strategy | Cached | Accuracy | Shadow cost | vs `naive_reread` |
+| --- | --- | --- | --- | --- | --- |
+| 4 | `naive_reread` | 0% | 100% | $0.0699 | 1.00× |
+| 4 | `naive_brief` | 0% | 50% | $0.0727 | 1.04× |
+| 4 | `fork_unprimed` | 47% (24–71%) | 100% | $0.0402 | 0.58× |
+| 4 | `fork_primed` | 71% (47–71%) | 100% | $0.0255 | 0.36× |
+| 8 | `naive_reread` | 0% | 100% | $0.1397 | 1.00× |
+| 8 | `naive_brief` | 0% | 75% | $0.1453 | 1.04× |
+| 8 | `fork_unprimed` | 83% (71–83%) | 100% | $0.0358 | 0.26× |
+| 8 | `fork_primed` | 83% | 100% | $0.0356 | 0.25× |
+
+What this shows, and what it does not:
+- **Forking cuts child input cost sharply on a real provider**, to about a quarter of naive re-reading at N=8. It does so without losing accuracy. A cached fraction of 71% at N=4 means 3 of 4 children hit the cache. At N=8 the ceiling is 7 of 8 children, and the runs reached 83%.
+- **Priming:** at N=4 it helped in the median (0.36× vs 0.58×), but one primed run still had only 47% cached, and one unprimed run reached 71%. At N=8 the two are indistinguishable, which is likely because `--rpm` throttling staggered the requests anyway. More repeats, without throttling, are needed.
+- **`naive_brief` is not cheaper on a real model.** The brief children still have the `read_repo` tool (tool declarations are never changed), and the model calls it. So they pay for the brief *and* the full repo, over about 2 calls per child, and are still less accurate. On the mock, brief looked cheapest only because the mock never calls tools.
+- **Wall time is not meaningful here.** It is dominated by the client-side `--rpm` throttle (runs cluster at about 60, 120 and 180 s).
+- This is one small sweep, on one model, on the free tier. Treat it as a sanity check, not a benchmark.
 
 ## Next steps
 
 - **Anthropic adapter:** put `cache_control` on the last block of the shared prefix (the end of `parent.history[:-1]`). Account `cache_creation_input_tokens` at the write premium and `cache_read_input_tokens` separately (Anthropic `input_tokens` excludes both). The priming gate matters there too.
 - **Supabase trace sink:** stream `CallRecord`s and run rows to a table instead of local JSONL.
 - **Model-driven parent:** a workload where the parent builds state over several turns (tool calls, intermediate findings) before it decides to fork. That would measure the end-to-end benefit, including the parent's own cost, and not just child cost.
-- First live runs: a small Gemini sweep (`-n 4 --repeats 1`), then compare with the mock's shape.
+- More live runs: more repeats at N=4 and N=8 without throttling to settle the priming question, N=16, `fork_explicit` on the paid tier, and the default `gemini-3.8-flash`.
+- A brief baseline that is actually lossy on a real model, for example one that withholds `read_repo`. That would change the tool declarations, so it would have to be documented as a deliberate exception.
