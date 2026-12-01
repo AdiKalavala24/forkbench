@@ -1,0 +1,9 @@
+{
+  "sweep": "gemini-3.5-flash-lite_sweep.jsonl",
+  "pilot": "gemini-3.5-flash-lite_pilot.jsonl",
+  "date": "2026-11-14",
+  "model": "gemini-3.5-flash-lite",
+  "tier": "free",
+  "workload": "psf/requests, src/requests",
+  "notes": "The sweep is N = 4 and 8 with 3 repeats each, throttled client-side with --rpm. The pilot is a single N = 4 run of every strategy, including fork_explicit, which fell back to implicit caching because the free tier cannot create explicit caches."
+}

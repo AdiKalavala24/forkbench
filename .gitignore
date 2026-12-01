@@ -7,3 +7,5 @@ venv/
 *.jsonl
 results/
 traces/
+!data/live/*.jsonl
+_site/
