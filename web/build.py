@@ -159,48 +159,37 @@ def table(summary: dict[int, dict[str, dict]]) -> str:
 
 # ---------------------------------------------------------------- diagram
 
-def diagram(n: int, cached_ratio: float, measured_rel: float) -> str:
-  """Naive vs forked children, bar length = billed input, to scale.
+def diagram(n: int, cached_ratio: float) -> str:
+  """Total input billed for n sub-agents, naive vs forked, on one scale.
 
-  A full-price read of the shared part is the full bar; a cached read is that
-  bar times the provider's cached/input price ratio. The question or task is
-  well under 1% of the repo, so it is drawn as a minimum-width sliver.
+  The unit is one full-price read of the shared part (the repository). Naive
+  children each pay a full read; forked child 1 pays a full read and its
+  siblings pay cached_ratio of one. The question or task is well under 1% of
+  a read, so it is left out. The unused length of the fork bar is the saving.
   """
-  label_x, full_w, sliver, gap = 58, 258, 4, 2
-  row0, pitch, h = 32, 32, 20
-  height = row0 + pitch * (n - 1) + h + 4
-
-  def bar(cls: str, x: float, w: float, y: float, r: float = 4) -> str:
-    return f'<rect class="{cls}" x="{x:.1f}" y="{y}" width="{w:.1f}" height="{h}" rx="{min(r, w / 2):.1f}"/>'
-
-  def panel(title: str, rows: list[str], aria: str, caption: str) -> str:
-    return (f'<figure><svg viewBox="0 0 330 {height}" role="img" aria-label="{html.escape(aria)}">'
-            f'<text class="d-title" x="0" y="16">{title}</text>{"".join(rows)}</svg>'
-            f'<figcaption>{caption}</figcaption></figure>')
-
-  naive_rows, fork_rows = [], []
-  for i in range(n):
-    y = row0 + i * pitch
-    label = f'<text class="d-label" x="0" y="{y + 14}">child {i + 1}</text>'
-    naive_rows.append(label + bar("full", label_x, sliver, y, 1.5) + bar("full", label_x + sliver + gap, full_w, y))
-    w = full_w if i == 0 else full_w * cached_ratio
-    fork_rows.append(label + bar("full" if i == 0 else "cached", label_x, w, y) + bar("full", label_x + w + gap, sliver, y, 1.5))
-
+  naive_total = float(n)
   fork_total = 1 + (n - 1) * cached_ratio
-  theory = fork_total / n
-  naive = panel(
-    "Naive sub-agents", naive_rows,
-    f"Naive sub-agents: each of {n} children is billed for its question and the full repository at full price.",
-    f"Each prompt starts with a different question, so no two share a prefix. "
-    f"<strong>Billed: {n} full reads of the repository.</strong>")
-  fork = panel(
-    "Forked sub-agents", fork_rows,
-    f"Forked sub-agents: child 1 is billed for the full shared conversation; children 2 to {n} are billed "
-    f"{cached_ratio:.0%} of that, because it comes from cache.",
-    f"Child 1 runs first and pays for the shared conversation once. Its siblings send the same bytes, "
-    f"and the provider serves them from cache. <strong>Billed: {fork_total:.1f} full reads, "
-    f"{theory:.2f}× naive in theory.</strong> The sweep measured {measured_rel:.2f}× at N = {n}.")
-  return naive + fork
+  saved = 1 - fork_total / naive_total
+
+  def seg(units: float, label: str = "", cls: str = "seg") -> str:
+    inner = f'<span class="seg-label"><span class="wide">child </span>{label}</span>' if label else ""
+    return f'<span class="{cls}" style="flex: 0 0 calc({units / naive_total * 100:.3f}% - 2px)">{inner}</span>'
+
+  naive = "".join(seg(1, str(i + 1)) for i in range(n))
+  fork = seg(1, "1") + "".join(seg(cached_ratio, cls="seg cached-seg") for _ in range(n - 1))
+  fork += f'<span class="saved"><span>{saved:.0%} saved</span></span>'
+  note_left = 1 / naive_total * 100
+  return (
+    f'<div class="cmp" role="img" aria-label="Input billed for {n} sub-agents: naive {naive_total:.1f} full reads of the '
+    f'repository, forked {fork_total:.1f}, {saved:.0%} less.">'
+    f'<div class="cmp-head">Input billed for {n} sub-agents, in full-price reads of the repository</div>'
+    f'<div class="cmp-row"><div class="cmp-name">Naive<span>each re-reads it</span></div>'
+    f'<div class="cmp-track">{naive}</div><div class="cmp-val">{naive_total:.1f}</div></div>'
+    f'<div class="cmp-row"><div class="cmp-name">Forked<span>share one cached copy</span></div>'
+    f'<div class="cmp-track">{fork}</div><div class="cmp-val">{fork_total:.1f}</div></div>'
+    f'<div class="cmp-row cmp-note-row"><div class="cmp-name"></div><div class="cmp-track">'
+    f'<span class="cmp-note" style="margin-left: {note_left:.3f}%">children 2–{n} read from cache: {cached_ratio:.0%} of the price each</span>'
+    f'</div><div class="cmp-val"></div></div></div>')
 
 
 # ---------------------------------------------------------------- page
@@ -250,9 +239,7 @@ def build(data_dir: Path, out_dir: Path) -> dict:
     "price_cached": f"{p['cached']:.2f}",
     "price_out": f"{p['out']:.2f}",
     "charts": "".join(chart_panel(n, st) for n, st in summary.items()),
-    "diagram": diagram(small_n, p["cached"] / p["inp"], s_["fork_primed"]["rel"]),
-    "cached_share": f"{p['cached'] / p['inp']:.0%}",
-    "repo_k": f"{statistics.median(r['input_uncached'] / r['n'] for r in sweep if r['strategy'] == BASELINE) / 1000:.0f}k",
+    "diagram": diagram(small_n, p["cached"] / p["inp"]),
     "table": table(summary),
   }
   page = Template((Path(__file__).parent / "template.html").read_text()).substitute(values)

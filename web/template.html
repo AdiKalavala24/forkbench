@@ -64,15 +64,32 @@
   .hero-text strong { color: var(--text); }
   .note { font-size: 0.875rem; color: var(--text-2); }
 
-  /* diagram */
-  .diagram { display: flex; flex-wrap: wrap; gap: 8px 24px; }
-  .diagram figure { flex: 1 1 320px; margin: 0; }
-  .diagram svg { width: 100%; height: auto; display: block; }
-  .diagram figcaption { font-size: 0.875rem; color: var(--text-2); margin-top: 4px; }
-  .d-title { font-size: 14px; font-weight: 600; fill: var(--text); }
-  .d-label { font-size: 11px; fill: var(--text-2); }
-  .full { fill: var(--muted); }
-  .cached { fill: var(--accent); }
+  /* billed-input comparison */
+  .cmp { --seg: #707070; --seg-text: #ffffff; }
+  @media (prefers-color-scheme: dark) { .cmp { --seg: #5c5c5c; --seg-text: #efefef; } }
+  .cmp-head { font-size: 0.875rem; color: var(--text-2); margin-bottom: 10px; }
+  .cmp-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+  .cmp-name { flex: 0 0 120px; font-weight: 600; line-height: 1.25; }
+  .cmp-name span { display: block; font-weight: 400; font-size: 0.8125rem; color: var(--text-2); }
+  .cmp-track { flex: 1; display: flex; gap: 2px; height: 36px; min-width: 0; }
+  .cmp-val { flex: 0 0 36px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .seg { background: var(--seg); border-radius: 4px; display: flex; align-items: center; justify-content: center; min-width: 3px; }
+  .seg-label { color: var(--seg-text); font-size: 0.8125rem; white-space: nowrap; }
+  .saved {
+    flex: 1; margin-left: 4px; border: 1.5px dashed var(--accent); border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 600; color: var(--text); white-space: nowrap;
+  }
+  .cmp-note-row { margin-top: -2px; }
+  .cmp-note-row .cmp-track { height: auto; display: block; }
+  .cmp-note { display: block; font-size: 0.8125rem; color: var(--text-2); padding-left: 6px; border-left: 1px solid var(--axis); }
+  @media (max-width: 520px) {
+    .cmp-name { flex-basis: 76px; }
+    .cmp-name span { display: none; }
+    .wide { display: none; }
+    .cmp-note { margin-left: 0 !important; border-left: 0; padding-left: 0; }
+  }
   .legend { display: flex; gap: 20px; flex-wrap: wrap; font-size: 0.875rem; color: var(--text-2); margin-top: 12px; }
   .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; }
   .swatch.full { background: var(--muted); }
@@ -127,12 +144,7 @@
 
   <h2>How a fork works</h2>
   <p>A coding agent reads a large repository, then wants to hand several questions to sub-agents. The naive way gives each sub-agent its own prompt and lets it re-read the repo. Forking instead gives each child a copy of the parent's conversation, byte for byte, plus a short final turn with its own task.</p>
-  <div class="diagram">$diagram</div>
-  <div class="legend" aria-hidden="true">
-    <span><span class="swatch full"></span>Paid at full price</span>
-    <span><span class="swatch cached"></span>Served from cache, at $cached_share of the price</span>
-  </div>
-  <p class="note">Bar length is what each child is billed for its input, to scale. The repository is about $repo_k tokens, so a question or task (well under 1% of that) is drawn as a thin sliver at its minimum visible width. It comes first in a naive prompt and last in a forked one, and that order is what lets forked children share a prefix.</p>
+  <div class="card">$diagram</div>
   <p class="note">Two details matter in practice. The children keep the parent's tools and system prompt unchanged, because those are part of the cached bytes too. And child 1 finishes its first request before its siblings start ("priming"). Otherwise all of them would arrive before anything is cached, and each would pay full price.</p>
 
   <h2>First live results</h2>
