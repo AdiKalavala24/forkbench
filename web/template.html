@@ -127,45 +127,12 @@
 
   <h2>How a fork works</h2>
   <p>A coding agent reads a large repository, then wants to hand several questions to sub-agents. The naive way gives each sub-agent its own prompt and lets it re-read the repo. Forking instead gives each child a copy of the parent's conversation, byte for byte, plus a short final turn with its own task.</p>
-  <div class="diagram">
-    <figure>
-      <svg viewBox="0 0 330 168" role="img" aria-label="Naive sub-agents: each of four children sends its own question followed by the full repository. Every block is paid at full price.">
-        <text class="d-title" x="0" y="16">Naive sub-agents</text>
-        <text class="d-label" x="58" y="40">question</text>
-        <text class="d-label" x="326" y="40" text-anchor="end">full repository</text>
-        <text class="d-label" x="0" y="62">child 1</text>
-        <text class="d-label" x="0" y="94">child 2</text>
-        <text class="d-label" x="0" y="126">child 3</text>
-        <text class="d-label" x="0" y="158">child 4</text>
-        <rect class="full" x="58" y="48" width="36" height="20" rx="4"/><rect class="full" x="96" y="48" width="230" height="20" rx="4"/>
-        <rect class="full" x="58" y="80" width="36" height="20" rx="4"/><rect class="full" x="96" y="80" width="230" height="20" rx="4"/>
-        <rect class="full" x="58" y="112" width="36" height="20" rx="4"/><rect class="full" x="96" y="112" width="230" height="20" rx="4"/>
-        <rect class="full" x="58" y="144" width="36" height="20" rx="4"/><rect class="full" x="96" y="144" width="230" height="20" rx="4"/>
-      </svg>
-      <figcaption>Each prompt starts with a different question, so no two share a prefix. Every child pays full price for the whole repository.</figcaption>
-    </figure>
-    <figure>
-      <svg viewBox="0 0 330 168" role="img" aria-label="Forked sub-agents: each of four children sends the identical parent conversation followed by its own short task. Child 1 pays full price for the shared part; children 2 to 4 get it from cache.">
-        <text class="d-title" x="0" y="16">Forked sub-agents</text>
-        <text class="d-label" x="58" y="40">parent conversation, identical bytes</text>
-        <text class="d-label" x="290" y="40">task</text>
-        <text class="d-label" x="0" y="62">child 1</text>
-        <text class="d-label" x="0" y="94">child 2</text>
-        <text class="d-label" x="0" y="126">child 3</text>
-        <text class="d-label" x="0" y="158">child 4</text>
-        <rect class="full" x="58" y="48" width="230" height="20" rx="4"/><rect class="full" x="290" y="48" width="36" height="20" rx="4"/>
-        <rect class="cached" x="58" y="80" width="230" height="20" rx="4"/><rect class="full" x="290" y="80" width="36" height="20" rx="4"/>
-        <rect class="cached" x="58" y="112" width="230" height="20" rx="4"/><rect class="full" x="290" y="112" width="36" height="20" rx="4"/>
-        <rect class="cached" x="58" y="144" width="230" height="20" rx="4"/><rect class="full" x="290" y="144" width="36" height="20" rx="4"/>
-      </svg>
-      <figcaption>Child 1 runs first and pays for the shared part once. Its siblings then send the same bytes and the provider serves them from cache. Only each child's short task is new.</figcaption>
-    </figure>
-  </div>
+  <div class="diagram">$diagram</div>
   <div class="legend" aria-hidden="true">
     <span><span class="swatch full"></span>Paid at full price</span>
-    <span><span class="swatch cached"></span>Served from cache (about a tenth of the price)</span>
-    <span>Block widths are not to scale: the repository is about 58k tokens, a task is a few dozen.</span>
+    <span><span class="swatch cached"></span>Served from cache, at $cached_share of the price</span>
   </div>
+  <p class="note">Bar length is what each child is billed for its input, to scale. The repository is about $repo_k tokens, so a question or task (well under 1% of that) is drawn as a thin sliver at its minimum visible width. It comes first in a naive prompt and last in a forked one, and that order is what lets forked children share a prefix.</p>
   <p class="note">Two details matter in practice. The children keep the parent's tools and system prompt unchanged, because those are part of the cached bytes too. And child 1 finishes its first request before its siblings start ("priming"). Otherwise all of them would arrive before anything is cached, and each would pay full price.</p>
 
   <h2>First live results</h2>
