@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>forkbench: sub-agents that share one prompt cache</title>
+<meta name="description" content="An LLM agent forks itself so its sub-agents share one cached prompt prefix. First live results on $model.">
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --text: #191919;
+    --text-2: #666666;
+    --border: rgba(11, 11, 11, 0.10);
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --accent: #257de0;
+    --muted: #8c8c8c;
+    --code-bg: #f1f1f1;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --border: rgba(255, 255, 255, 0.10);
+      --grid: #303030;
+      --axis: #474747;
+      --accent: #338ced;
+      --muted: #6b6b6b;
+      --code-bg: #232323;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 20px 64px; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; }
+  h2 { font-size: 1.25rem; margin: 56px 0 12px; }
+  h3 { font-size: 1rem; margin: 24px 0 4px; }
+  p, li { color: var(--text); }
+  .lead { font-size: 1.125rem; color: var(--text-2); margin: 0 0 20px; }
+  .links a { margin-right: 16px; }
+  a { color: var(--accent); }
+  code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre {
+    background: var(--code-bg); border-radius: 8px; padding: 14px 16px;
+    overflow-x: auto; font-size: 0.85rem; line-height: 1.5;
+  }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 20px; margin: 16px 0;
+  }
+  .hero { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+  .hero-figure { font-size: 64px; font-weight: 600; line-height: 1; }
+  .hero-text { flex: 1 1 300px; margin: 0; color: var(--text-2); }
+  .hero-text strong { color: var(--text); }
+  .note { font-size: 0.875rem; color: var(--text-2); }
+
+  /* diagram */
+  .diagram { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+  .diagram figure { flex: 1 1 320px; margin: 0; }
+  .diagram svg { width: 100%; height: auto; display: block; }
+  .diagram figcaption { font-size: 0.875rem; color: var(--text-2); margin-top: 4px; }
+  .d-title { font-size: 14px; font-weight: 600; fill: var(--text); }
+  .d-label { font-size: 11px; fill: var(--text-2); }
+  .full { fill: var(--muted); }
+  .cached { fill: var(--accent); }
+  .legend { display: flex; gap: 20px; flex-wrap: wrap; font-size: 0.875rem; color: var(--text-2); margin-top: 12px; }
+  .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; }
+  .swatch.full { background: var(--muted); }
+  .swatch.cached { background: var(--accent); }
+
+  /* chart */
+  .charts { display: flex; flex-wrap: wrap; gap: 16px 32px; }
+  .charts svg { flex: 1 1 0; min-width: 260px; max-width: 400px; height: auto; overflow: visible; }
+  .panel-title { font-size: 15px; font-weight: 600; fill: var(--text); }
+  .row-label { font-size: 14px; fill: var(--text); }
+  .tick { font-size: 12px; fill: var(--text-2); font-variant-numeric: tabular-nums; }
+  .value { font-size: 14px; fill: var(--text); font-variant-numeric: tabular-nums; }
+  .grid { stroke: var(--grid); stroke-width: 1; }
+  .axis { stroke: var(--axis); stroke-width: 1; }
+  .bar .hit { fill: transparent; }
+  .bar.fork path { fill: var(--accent); }
+  .bar.naive path { fill: var(--muted); }
+  .bar { cursor: default; outline: none; }
+  .bar:hover path, .bar:focus-visible path { opacity: 0.8; }
+  .bar:focus-visible .hit { stroke: var(--accent); stroke-width: 1; }
+  .tooltip {
+    position: fixed; pointer-events: none; z-index: 10; display: none;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12); padding: 8px 12px; font-size: 0.8125rem; min-width: 200px;
+  }
+  .tooltip .t-title { color: var(--text-2); margin-bottom: 4px; }
+  .tooltip .t-row { display: flex; gap: 10px; align-items: baseline; }
+  .tooltip .t-val { font-weight: 600; color: var(--text); min-width: 72px; font-variant-numeric: tabular-nums; }
+  .tooltip .t-lab { color: var(--text-2); }
+
+  /* table */
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--text-2); font-size: 0.875rem; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.875rem; margin-top: 8px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th { color: var(--text-2); font-weight: 500; }
+  td { font-variant-numeric: tabular-nums; }
+  footer { margin-top: 64px; font-size: 0.875rem; color: var(--text-2); }
+</style>
+</head>
+<body>
+<main>
+  <h1>forkbench</h1>
+  <p class="lead">Sub-agents that share one prompt cache. An LLM agent forks itself, and its children share the parent's exact conversation up to the fork, so the provider serves that part from cache instead of each child paying for it again.</p>
+  <p class="links"><a href="$repo_url">Source on GitHub</a><a href="$data_url">Raw results</a></p>
+
+  <section class="card hero" aria-label="Headline result">
+    <div class="hero-figure">$hero</div>
+    <p class="hero-text">The input cost of <strong>$big_n forked sub-agents</strong> compared with $big_n naive ones that each re-read the repository, at the same $fork_big_acc accuracy. This comes from one small sweep on <code>$model</code> (free tier, $date), so treat it as a sanity check, not a benchmark.</p>
+  </section>
+
+  <h2>How a fork works</h2>
+  <p>A coding agent reads a large repository, then wants to hand several questions to sub-agents. The naive way gives each sub-agent its own prompt and lets it re-read the repo. Forking instead gives each child a copy of the parent's conversation, byte for byte, plus a short final turn with its own task.</p>
+  <div class="diagram">
+    <figure>
+      <svg viewBox="0 0 330 168" role="img" aria-label="Naive sub-agents: each of four children sends its own question followed by the full repository. Every block is paid at full price.">
+        <text class="d-title" x="0" y="16">Naive sub-agents</text>
+        <text class="d-label" x="58" y="40">question</text>
+        <text class="d-label" x="326" y="40" text-anchor="end">full repository</text>
+        <text class="d-label" x="0" y="62">child 1</text>
+        <text class="d-label" x="0" y="94">child 2</text>
+        <text class="d-label" x="0" y="126">child 3</text>
+        <text class="d-label" x="0" y="158">child 4</text>
+        <rect class="full" x="58" y="48" width="36" height="20" rx="4"/><rect class="full" x="96" y="48" width="230" height="20" rx="4"/>
+        <rect class="full" x="58" y="80" width="36" height="20" rx="4"/><rect class="full" x="96" y="80" width="230" height="20" rx="4"/>
+        <rect class="full" x="58" y="112" width="36" height="20" rx="4"/><rect class="full" x="96" y="112" width="230" height="20" rx="4"/>
+        <rect class="full" x="58" y="144" width="36" height="20" rx="4"/><rect class="full" x="96" y="144" width="230" height="20" rx="4"/>
+      </svg>
+      <figcaption>Each prompt starts with a different question, so no two share a prefix. Every child pays full price for the whole repository.</figcaption>
+    </figure>
+    <figure>
+      <svg viewBox="0 0 330 168" role="img" aria-label="Forked sub-agents: each of four children sends the identical parent conversation followed by its own short task. Child 1 pays full price for the shared part; children 2 to 4 get it from cache.">
+        <text class="d-title" x="0" y="16">Forked sub-agents</text>
+        <text class="d-label" x="58" y="40">parent conversation, identical bytes</text>
+        <text class="d-label" x="290" y="40">task</text>
+        <text class="d-label" x="0" y="62">child 1</text>
+        <text class="d-label" x="0" y="94">child 2</text>
+        <text class="d-label" x="0" y="126">child 3</text>
+        <text class="d-label" x="0" y="158">child 4</text>
+        <rect class="full" x="58" y="48" width="230" height="20" rx="4"/><rect class="full" x="290" y="48" width="36" height="20" rx="4"/>
+        <rect class="cached" x="58" y="80" width="230" height="20" rx="4"/><rect class="full" x="290" y="80" width="36" height="20" rx="4"/>
+        <rect class="cached" x="58" y="112" width="230" height="20" rx="4"/><rect class="full" x="290" y="112" width="36" height="20" rx="4"/>
+        <rect class="cached" x="58" y="144" width="230" height="20" rx="4"/><rect class="full" x="290" y="144" width="36" height="20" rx="4"/>
+      </svg>
+      <figcaption>Child 1 runs first and pays for the shared part once. Its siblings then send the same bytes and the provider serves them from cache. Only each child's short task is new.</figcaption>
+    </figure>
+  </div>
+  <div class="legend" aria-hidden="true">
+    <span><span class="swatch full"></span>Paid at full price</span>
+    <span><span class="swatch cached"></span>Served from cache (about a tenth of the price)</span>
+    <span>Block widths are not to scale: the repository is about 58k tokens, a task is a few dozen.</span>
+  </div>
+  <p class="note">Two details matter in practice. The children keep the parent's tools and system prompt unchanged, because those are part of the cached bytes too. And child 1 finishes its first request before its siblings start ("priming"). Otherwise all of them would arrive before anything is cached, and each would pay full price.</p>
+
+  <h2>First live results</h2>
+  <p>The workload asks factual questions about <code>$workload</code> (which file defines a function, how many parameters it takes, and so on), with answers checked against the source. Each bar is one strategy's input cost relative to naive re-reading, the median of $repeats runs.</p>
+  <div class="card">
+    <div class="charts">$charts</div>
+    <div class="legend">
+      <span><span class="swatch cached"></span>Forked sub-agents</span>
+      <span><span class="swatch full"></span>Naive sub-agents</span>
+    </div>
+    <details>
+      <summary>Show the data as a table</summary>
+      <div class="table-wrap">$table</div>
+    </details>
+  </div>
+  <p class="note">Costs are shadow costs: what the same traffic would cost on the paid Standard tier ($$$price_in input, $$$price_cached cached, $$$price_out output, per million tokens). The sweep itself ran on the free tier. "Cached input" is the share of input tokens the provider reported as served from cache, with the range across runs in brackets.</p>
+
+  <h2>What it shows</h2>
+  <h3>Forking works on a real provider</h3>
+  <p>At N = $big_n, both fork strategies cost $fork_big_lo–$fork_big_hi× as much as naive re-reading, with no loss of accuracy. $fork_big_cached of input came from cache: the ceiling with $big_n children is 7 of 8, because the first child has to pay for the shared part.</p>
+  <h3>Priming is still unproven</h3>
+  <p>At N = $small_n, priming helped in the median ($small_primed_rel× against $small_unprimed_rel×). But one primed run got only $small_primed_min of its input from cache, while one unprimed run reached $small_unprimed_max. At N = $big_n the two are indistinguishable, probably because the client-side rate limit spaced the requests out anyway. More runs without throttling are needed.</p>
+  <h3>A "cheap" summary is not cheap with a real model</h3>
+  <p>The brief baseline gives each child a short summary of the repo instead of the full text. On the offline mock it looked cheapest. With a real model it cost up to $brief_rel× as much as re-reading, and was right only $brief_acc_lo–$brief_acc_hi of the time. The children still have the tool that returns the full repo, and the model calls it: about $brief_calls calls per child. They pay for the summary and the repo, and are still less accurate.</p>
+
+  <h2>What has not been tested yet</h2>
+  <ul>
+    <li><strong>Explicit caching.</strong> Pinning the shared part with an explicit cache handle is implemented, but the free tier refuses to create one. The run fell back to implicit caching, as designed.</li>
+    <li><strong>Wall-clock time.</strong> Every run was throttled to stay inside free-tier rate limits, so the timings measure the throttle, not the model.</li>
+    <li><strong>Scale and breadth.</strong> One model, N of $small_n and $big_n, $repeats repeats. Larger N, other models and other providers are next.</li>
+  </ul>
+
+  <h2>Try it</h2>
+<pre><code>git clone $repo_url
+cd forkbench
+python -m pip install -r requirements.txt
+python -m pytest -q
+
+# The workload: the psf/requests source, next to this repo
+git clone --depth 1 https://github.com/psf/requests ../requests_repo
+
+# Offline, on the mock backend (simulated numbers)
+python -m bench.run --backend mock --repo-path ../requests_repo --out results/mock.jsonl
+python -m bench.report results/mock.jsonl
+
+# Live, on Gemini: start small, and cap the number of calls
+export GEMINI_API_KEY=...
+python -m bench.run --backend gemini --model $model -n 4 --repeats 1 \
+  --max-calls 40 --rpm 10 --out results/gemini.jsonl</code></pre>
+
+  <footer>
+    MIT licensed. Every number on this page is computed from the <a href="$data_url">committed result files</a> when the page is built.
+  </footer>
+</main>
+<div class="tooltip" role="tooltip" id="tip"></div>
+<script>
+  (function () {
+    var tip = document.getElementById("tip");
+    function show(el, x, y) {
+      var data = JSON.parse(el.getAttribute("data-tip"));
+      tip.textContent = "";
+      var title = document.createElement("div");
+      title.className = "t-title";
+      title.textContent = data.title;
+      tip.appendChild(title);
+      data.rows.forEach(function (r) {
+        var row = document.createElement("div");
+        row.className = "t-row";
+        var v = document.createElement("span");
+        v.className = "t-val";
+        v.textContent = r[0];
+        var l = document.createElement("span");
+        l.className = "t-lab";
+        l.textContent = r[1];
+        row.appendChild(v);
+        row.appendChild(l);
+        tip.appendChild(row);
+      });
+      tip.style.display = "block";
+      var w = tip.offsetWidth, h = tip.offsetHeight;
+      var left = Math.min(x + 14, window.innerWidth - w - 8);
+      var top = y + 14 + h > window.innerHeight ? y - h - 10 : y + 14;
+      tip.style.left = Math.max(8, left) + "px";
+      tip.style.top = Math.max(8, top) + "px";
+    }
+    function hide() { tip.style.display = "none"; }
+    document.querySelectorAll(".bar").forEach(function (el) {
+      el.addEventListener("pointermove", function (e) { show(el, e.clientX, e.clientY); });
+      el.addEventListener("pointerleave", hide);
+      el.addEventListener("focus", function () {
+        var r = el.getBoundingClientRect();
+        show(el, r.left + r.width / 2, r.top + r.height / 2);
+      });
+      el.addEventListener("blur", hide);
+    });
+  })();
+</script>
+</body>
+</html>
