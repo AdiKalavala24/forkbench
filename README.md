@@ -4,6 +4,8 @@ A small Python runtime where an agent can **fork itself**: N children branch off
 
 The Gemini backend is first. An Anthropic backend is planned (see Next steps).
 
+**Project page:** <https://adikalavala24.github.io/forkbench/>. It is built by `web/build.py` from the result files in `data/live/` and deployed by `.github/workflows/pages.yml`, so every number on it traces to committed data.
+
 > **Status:** one small live sweep has run on the Gemini free tier (`gemini-3.5-flash-lite`, N = 4 and 8, 3 repeats). See [First live results](#first-live-results). Everything else has been checked only on the offline mock backend. `docs/mock_report.txt` is **simulated**: it shows the shape of the result, not real costs, latencies or accuracy.
 
 ## Quick start
@@ -74,6 +76,8 @@ rt.dump_trace("trace.jsonl")
 | `bench/repo.py` | Repo loader, AST question generator, lossy brief |
 | `bench/spawners.py` | Naive baselines: `RereadSpawner`, `BriefSpawner` |
 | `bench/run.py`, `bench/report.py` | Sweep runner and plain-text report |
+| `data/live/` | Committed live result rows and a manifest describing the run |
+| `web/build.py`, `web/template.html` | Static project page, generated from `data/live/` (`python web/build.py`, output in `_site/`) |
 
 ## The benchmark
 
